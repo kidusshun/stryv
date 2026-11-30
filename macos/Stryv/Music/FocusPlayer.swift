@@ -11,10 +11,10 @@ import WebKit
 /// blocked.
 @MainActor
 final class FocusPlayer: NSObject, ObservableObject {
-    static let defaultPlaylists = [
-        FocusPlaylist(id: "PLm1EodmV4HIjT0EjDGKFsWU5vOidU2rtW", name: "Deep Focus"),
-        FocusPlaylist(id: "PLAU5-CEOGjbuJmA2gmtvO0hsE3DK78NUX", name: "brain.fm"),
-        FocusPlaylist(id: "PLLLbpwy-JBzA", name: "alex shouting at me"),
+    static let defaultSources = [
+        FocusSource(id: "PLm1EodmV4HIjT0EjDGKFsWU5vOidU2rtW", name: "Deep Focus"),
+        FocusSource(id: "PLAU5-CEOGjbuJmA2gmtvO0hsE3DK78NUX", name: "brain.fm"),
+        FocusSource(id: "PLLLbpwy-JBzA", name: "alex shouting at me"),
     ]
 
     enum PlaybackState: Equatable {
@@ -26,17 +26,20 @@ final class FocusPlayer: NSObject, ObservableObject {
         case failed(String)
     }
 
-    @Published private(set) var playlists: [FocusPlaylist] {
-        didSet { savePlaylists() }
+    @Published private(set) var sources: [FocusSource] {
+        didSet { saveSources() }
     }
     @Published private(set) var selectedID: String?
     @Published private(set) var state: PlaybackState = .loading
     @Published private(set) var trackTitle: String?
     @Published private(set) var videoID: String?
     @Published private(set) var trackIndex = 0
-    @Published private(set) var trackCount = 0
+    /// The video IDs the player is working through, in order.
+    @Published private(set) var queue: [String] = []
     @Published private(set) var position: TimeInterval = 0
     @Published private(set) var duration: TimeInterval = 0
+    /// Known once the video's first frame loads; until then, Shorts are assumed portrait.
+    @Published private var isPortraitVideo: Bool?
     /// 0...100. Remembered, and re-applied on every track so YouTube never resets it.
     @Published var volume: Double {
         didSet {
@@ -57,9 +60,13 @@ final class FocusPlayer: NSObject, ObservableObject {
     private var loadGeneration = 0
     private var currentNavigation: WKNavigation?
     private var retryCount = 0
+    /// True from choosing a source until its page replaces the old one, whose last messages
+    /// would otherwise be taken for the new source's.
+    private var isAwaitingPage = true
 
     private enum Keys {
-        static let playlists = "focusPlaylists"
+        // Named for when only playlists were supported; renaming would lose saved sources.
+        static let sources = "focusPlaylists"
         static let selected = "focusPlaylistSelected"
         static let volume = "focusVolume"
         static let showsVideo = "focusShowsVideo"
@@ -68,19 +75,19 @@ final class FocusPlayer: NSObject, ObservableObject {
 
     override init() {
         let defaults = UserDefaults.standard
-        var loaded = Self.defaultPlaylists
-        if let data = defaults.data(forKey: Keys.playlists),
-           let saved = try? JSONDecoder().decode([FocusPlaylist].self, from: data) {
+        var loaded = Self.defaultSources
+        if let data = defaults.data(forKey: Keys.sources),
+           let saved = try? JSONDecoder().decode([FocusSource].self, from: data) {
             loaded = saved
         }
-        // Add built-in playlists once; if you remove one, it stays removed.
+        // Add built-in sources once; if you remove one, it stays removed.
         var seeded = Set(defaults.stringArray(forKey: Keys.seeded) ?? loaded.map(\.id))
-        for playlist in Self.defaultPlaylists where !seeded.contains(playlist.id) {
-            if !loaded.contains(where: { $0.id == playlist.id }) { loaded.append(playlist) }
-            seeded.insert(playlist.id)
+        for source in Self.defaultSources where !seeded.contains(source.id) {
+            if !loaded.contains(where: { $0.id == source.id }) { loaded.append(source) }
+            seeded.insert(source.id)
         }
         defaults.set(Array(seeded), forKey: Keys.seeded)
-        playlists = loaded
+        sources = loaded
         showsVideo = defaults.bool(forKey: Keys.showsVideo)
         let savedSelection = defaults.string(forKey: Keys.selected)
         selectedID = loaded.contains(where: { $0.id == savedSelection }) ? savedSelection : loaded.first?.id
@@ -116,17 +123,28 @@ final class FocusPlayer: NSObject, ObservableObject {
         loadSelected()
 
         // Cache every playlist's tracks while youtube.com is reachable, so switching
-        // playlists still works later during a block.
+        // playlists still works later during a block. Single videos need no track list.
         Task { [weak self] in
             guard let self else { return }
-            for playlist in self.playlists where playlist.id != self.selectedID && (playlist.videoIDs ?? []).isEmpty {
-                await self.refreshTrackList(for: playlist.id)
+            for source in self.sources where !source.isSingleVideo && source.id != self.selectedID && source.needsTrackDetails {
+                await self.refreshTrackList(for: source.id)
             }
         }
     }
 
-    var selectedPlaylist: FocusPlaylist? {
-        playlists.first { $0.id == selectedID }
+    var selectedSource: FocusSource? {
+        sources.first { $0.id == selectedID }
+    }
+
+    /// The player's queue with the titles and lengths Stryv knows. Empty for a single video.
+    var tracks: [FocusTrack] {
+        guard let source = selectedSource, !source.isSingleVideo else { return [] }
+        let known = Dictionary(source.tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return queue.map { known[$0] ?? FocusTrack(id: $0) }
+    }
+
+    var showsPortrait: Bool {
+        isPortraitVideo ?? (selectedSource?.kind == .short)
     }
 
     var isPlaying: Bool { state == .playing || state == .buffering }
@@ -147,7 +165,13 @@ final class FocusPlayer: NSObject, ObservableObject {
 
     func previousTrack() {
         // Like a music app: restart the track unless it just began.
-        run(position > 3 ? "p.seekTo(0, true)" : "p.previousVideo()")
+        run(position > 3 || selectedSource?.isSingleVideo == true ? "p.seekTo(0, true)" : "p.previousVideo()")
+    }
+
+    /// Plays the track at a position in the queue.
+    func playTrack(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        run("p.playVideoAt(\(index))")
     }
 
     func seek(to fraction: Double) {
@@ -157,38 +181,41 @@ final class FocusPlayer: NSObject, ObservableObject {
         run("p.seekTo(\(seconds), true)")
     }
 
-    // MARK: - Playlists
+    // MARK: - Sources
 
-    func select(_ playlistID: String) {
-        guard playlistID != selectedID else { return }
-        selectedID = playlistID
-        UserDefaults.standard.set(playlistID, forKey: Keys.selected)
+    func select(_ sourceID: String) {
+        guard sourceID != selectedID else { return }
+        selectedID = sourceID
+        UserDefaults.standard.set(sourceID, forKey: Keys.selected)
         loadSelected()
     }
 
-    /// Returns an error message, or nil when the playlist was added. Without a name, the
-    /// playlist's YouTube title is used once it's fetched.
-    func addPlaylist(link: String, name: String) -> String? {
-        guard let id = FocusPlaylist.playlistID(from: link) else {
-            return "Paste a YouTube playlist link (it contains “list=”)."
+    /// Adds a playlist, video or Short and selects it. Without a name, its YouTube title is
+    /// used once known. When the link has both a video and a playlist, `videoOnly` decides.
+    func add(_ link: YouTubeLink, name: String, videoOnly: Bool) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let playlistID = link.playlistID, !(videoOnly && link.videoID != nil) {
+            if !sources.contains(where: { $0.id == playlistID }) {
+                sources.append(FocusSource(id: playlistID, name: name.isEmpty ? "New playlist" : name))
+            }
+            refreshedTrackLists.remove(playlistID)
+            select(playlistID)
+            if name.isEmpty {
+                Task { await refreshTrackList(for: playlistID, renameFromTitle: true) }
+            }
+        } else if let videoID = link.videoID {
+            if !sources.contains(where: { $0.id == videoID }) {
+                sources.append(FocusSource(id: videoID, kind: link.isShort ? .short : .video, name: name))
+            }
+            select(videoID)
         }
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !playlists.contains(where: { $0.id == id }) {
-            playlists.append(FocusPlaylist(id: id, name: trimmedName.isEmpty ? "New playlist" : trimmedName))
-        }
-        refreshedTrackLists.remove(id)
-        select(id)
-        if trimmedName.isEmpty {
-            Task { await refreshTrackList(for: id, renameFromTitle: true) }
-        }
-        return nil
     }
 
-    func removeSelectedPlaylist() {
+    func removeSelected() {
         guard let selectedID else { return }
-        playlists.removeAll { $0.id == selectedID }
+        sources.removeAll { $0.id == selectedID }
         self.selectedID = nil
-        if let first = playlists.first?.id {
+        if let first = sources.first?.id {
             select(first)
         } else {
             UserDefaults.standard.removeObject(forKey: Keys.selected)
@@ -226,27 +253,27 @@ final class FocusPlayer: NSObject, ObservableObject {
     /// embed is used instead.
     @discardableResult
     private func refreshTrackList(for playlistID: String, renameFromTitle: Bool = false) async -> Bool {
-        guard let playlist = playlists.first(where: { $0.id == playlistID }) else { return false }
-        var request = URLRequest(url: playlist.pageURL, timeoutInterval: 8)
+        guard let pageURL = sources.first(where: { $0.id == playlistID })?.playlistPageURL else { return false }
+        var request = URLRequest(url: pageURL, timeoutInterval: 8)
         request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
         request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               let html = String(data: data, encoding: .utf8) else { return false }
         refreshedTrackLists.insert(playlistID)
-        let videoIDs = YouTubePlaylistPage.videoIDs(in: html, playlistID: playlistID)
-        guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return false }
-        if !videoIDs.isEmpty, playlists[index].videoIDs != videoIDs {
-            playlists[index].videoIDs = videoIDs
+        let tracks = await Task.detached { YouTubePlaylistPage.tracks(in: html, playlistID: playlistID) }.value
+        guard let index = sources.firstIndex(where: { $0.id == playlistID }) else { return false }
+        if !tracks.isEmpty, sources[index].tracks != tracks {
+            sources[index].tracks = tracks
         }
         if renameFromTitle, let title = YouTubePlaylistPage.title(in: html) {
-            playlists[index].name = title
+            sources[index].name = title
         }
-        return !videoIDs.isEmpty
+        return !tracks.isEmpty
     }
 
-    private func savePlaylists() {
-        if let data = try? JSONEncoder().encode(playlists) {
-            UserDefaults.standard.set(data, forKey: Keys.playlists)
+    private func saveSources() {
+        if let data = try? JSONEncoder().encode(sources) {
+            UserDefaults.standard.set(data, forKey: Keys.sources)
         }
     }
 
@@ -259,31 +286,33 @@ final class FocusPlayer: NSObject, ObservableObject {
         position = 0
         duration = 0
         trackIndex = 0
-        trackCount = 0
+        queue = []
+        isAwaitingPage = true
+        isPortraitVideo = nil
         loadGeneration += 1
         retryCount = 0
         let generation = loadGeneration
-        guard let playlist = selectedPlaylist else {
+        guard let source = selectedSource else {
             webView.loadHTMLString("<html></html>", baseURL: nil)
             return
         }
-        if refreshedTrackLists.contains(playlist.id) {
-            loadPlayer(for: playlist)
+        if source.isSingleVideo || refreshedTrackLists.contains(source.id) {
+            loadPlayer(for: source)
             return
         }
         // Get a fresh track list first when there isn't one yet; otherwise play the cached
         // one right away and refresh it in the background for next time.
-        let hasCache = !(playlist.videoIDs ?? []).isEmpty
-        if hasCache { loadPlayer(for: playlist) }
+        let hasCache = !source.tracks.isEmpty
+        if hasCache { loadPlayer(for: source) }
         Task {
-            await refreshTrackList(for: playlist.id)
-            guard !hasCache, generation == loadGeneration, let current = selectedPlaylist else { return }
+            await refreshTrackList(for: source.id)
+            guard !hasCache, generation == loadGeneration, let current = selectedSource else { return }
             loadPlayer(for: current)
         }
     }
 
-    private func loadPlayer(for playlist: FocusPlaylist) {
-        var components = URLComponents(url: playlist.embedURL, resolvingAgainstBaseURL: false)!
+    private func loadPlayer(for source: FocusSource) {
+        var components = URLComponents(url: source.embedURL, resolvingAgainstBaseURL: false)!
         components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "enablejsapi", value: "1")]
         var request = URLRequest(url: components.url!)
         // YouTube refuses embeds that don't come from a web page.
@@ -294,12 +323,16 @@ final class FocusPlayer: NSObject, ObservableObject {
     /// Retry delays after a failed load (network hiccups), before showing an error.
     private static let retryDelays: [TimeInterval] = [2, 5, 10]
 
+    fileprivate func navigationCommitted(_ navigation: WKNavigation?) {
+        if navigation === currentNavigation { isAwaitingPage = false }
+    }
+
     fileprivate func navigationFinished(_ navigation: WKNavigation?) {
         if navigation === currentNavigation { retryCount = 0 }
     }
 
     fileprivate func navigationFailed(_ navigation: WKNavigation?, error: Error) {
-        // Only the latest load counts. Switching playlists cancels the previous load, and
+        // Only the latest load counts. Switching sources cancels the previous load, and
         // that cancellation (or any other stale failure) must not mark the new one failed.
         guard navigation === currentNavigation else { return }
         let nsError = error as NSError
@@ -315,8 +348,8 @@ final class FocusPlayer: NSObject, ObservableObject {
         state = .loading
         let generation = loadGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, generation == self.loadGeneration, let playlist = self.selectedPlaylist else { return }
-            self.loadPlayer(for: playlist)
+            guard let self, generation == self.loadGeneration, let source = self.selectedSource else { return }
+            self.loadPlayer(for: source)
         }
     }
 
@@ -330,11 +363,17 @@ final class FocusPlayer: NSObject, ObservableObject {
     }
 
     fileprivate func receive(_ body: Any) {
-        guard let message = body as? [String: Any] else { return }
+        guard !isAwaitingPage, let message = body as? [String: Any] else { return }
         if let error = message["error"] as? Int {
             state = .failed(error == 150 || error == 101
-                ? "This playlist can't be played outside YouTube. Make sure it's Public or Unlisted."
+                ? unplayableMessage
                 : "YouTube couldn't play this track (error \(error)).")
+            return
+        }
+        // YouTube reports a private or missing video only this way, without an error event.
+        // In a playlist it's just one track, and the player skips it.
+        if message["unplayable"] as? Bool == true, selectedSource?.isSingleVideo == true {
+            state = .failed(unplayableMessage)
             return
         }
         let previousVideo = videoID
@@ -344,7 +383,9 @@ final class FocusPlayer: NSObject, ObservableObject {
         if let time = message["time"] as? Double { position = time }
         if let total = message["duration"] as? Double { duration = total }
         if let index = message["index"] as? Int { trackIndex = index }
-        if let count = message["count"] as? Int { trackCount = count }
+        if let list = message["list"] as? [String], list != queue { queue = list }
+        if let portrait = message["portrait"] as? Bool, portrait != isPortraitVideo { isPortraitVideo = portrait }
+        rememberTrack()
         if let playerState = message["state"] as? Int {
             switch playerState {
             case 1: state = .playing
@@ -361,6 +402,30 @@ final class FocusPlayer: NSObject, ObservableObject {
         }
     }
 
+    private var unplayableMessage: String {
+        switch selectedSource?.kind {
+        case .video: "This video can't be played outside YouTube. It may be private, or its owner turned that off."
+        case .short: "This Short can't be played outside YouTube. It may be private, or its owner turned that off."
+        default: "This playlist can't be played outside YouTube. Make sure it's Public or Unlisted."
+        }
+    }
+
+    /// Keeps the playing track's place in its playlist, and its title if it wasn't known. The
+    /// player knows titles even while youtube.com is blocked.
+    private func rememberTrack() {
+        guard let videoID, let sourceIndex = sources.firstIndex(where: { $0.id == selectedID }) else { return }
+        var source = sources[sourceIndex]
+        if source.isSingleVideo {
+            if source.id == videoID, source.name.isEmpty, let trackTitle { source.name = trackTitle }
+        } else if queue.contains(videoID) {
+            source.lastTrackID = videoID
+            if let trackTitle, let index = source.tracks.firstIndex(where: { $0.id == videoID }), source.tracks[index].title == nil {
+                source.tracks[index].title = trackTitle
+            }
+        }
+        if source != sources[sourceIndex] { sources[sourceIndex] = source }
+    }
+
     /// Reports player events to Stryv: readiness, state changes, track changes, and the
     /// position once a second while playing.
     private static let bridgeScript = """
@@ -370,6 +435,8 @@ final class FocusPlayer: NSObject, ObservableObject {
         if (!p || !p.getPlayerState) return;
         const d = p.getVideoData ? p.getVideoData() : {};
         const list = (p.getPlaylist && p.getPlaylist()) || [];
+        const v = p.querySelector('video');
+        const size = v && v.videoWidth > 0 && v.videoHeight > 0 ? { portrait: v.videoHeight > v.videoWidth } : {};
         window.webkit.messageHandlers.stryvPlayer.postMessage(Object.assign({
           state: p.getPlayerState(),
           time: p.getCurrentTime ? p.getCurrentTime() : 0,
@@ -377,8 +444,9 @@ final class FocusPlayer: NSObject, ObservableObject {
           title: d.title || '',
           videoId: d.video_id || '',
           index: p.getPlaylistIndex ? p.getPlaylistIndex() : 0,
-          count: list.length
-        }, extra || {}));
+          list: Array.from(list),
+          unplayable: d.isPlayable === false
+        }, size, extra || {}));
       };
       const attach = () => {
         const p = document.getElementById('movie_player');
@@ -391,6 +459,12 @@ final class FocusPlayer: NSObject, ObservableObject {
       attach();
     })();
     """
+}
+
+private extension FocusSource {
+    var needsTrackDetails: Bool {
+        tracks.isEmpty || tracks.contains { $0.title == nil }
+    }
 }
 
 extension FocusPlayer: WKNavigationDelegate {
@@ -408,6 +482,10 @@ extension FocusPlayer: WKNavigationDelegate {
         let host = navigationAction.request.url?.host ?? ""
         let allowed = host.isEmpty || host == "www.youtube-nocookie.com" || navigationAction.request.url?.scheme == "about"
         decisionHandler(allowed ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        navigationCommitted(navigation)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

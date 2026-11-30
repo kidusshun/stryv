@@ -1,6 +1,11 @@
 import Foundation
 
 enum Format {
+    /// Shortens long names, such as video titles, with an ellipsis.
+    static func truncated(_ text: String, to length: Int) -> String {
+        text.count <= length ? text : text.prefix(length - 1).trimmingCharacters(in: .whitespaces) + "…"
+    }
+
     /// "1:23:45" or "4:05".
     static func countdown(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds.rounded(.up)))

@@ -18,7 +18,9 @@ the rest of the original Electron app (in the repo root) will move here over tim
   re-applied on every track. An Audio/Video switch moves the player into the popover without
   interrupting playback. Stryv caches each playlist's track list from its YouTube page and
   plays it as an explicit queue, which works even where YouTube's playlist embed refuses a
-  list, and while youtube.com is blocked. Playlists must be Public or Unlisted.
+  list, and while youtube.com is blocked. You can pick any track, and a playlist picks up at the
+  track that played last. A single video or Short works too, and repeats until
+  you stop it. Everything must be Public or Unlisted.
 - **Quotes on the blocked screen.** A shuffled deck (`QuoteDeck.focus` in `StryvCore`) deals a
   new quote each time the screen appears, then rotates every 20 seconds. Every quote shows
   once before any repeats.
@@ -62,7 +64,7 @@ What it doesn't stop: an admin can unload the daemon and edit `/etc/hosts` by ha
 | Path | What |
 |---|---|
 | `project.yml` | XcodeGen project definition (the `.xcodeproj` is generated, not committed) |
-| `StryvCore/` | Shared logic: block engine, hosts rendering, domain rules, XPC protocol, playlists |
+| `StryvCore/` | Shared logic: block engine, hosts rendering, domain rules, XPC protocol, playlists and videos |
 | `StryvBlockd/` | Root daemon: XPC listener and event sources |
 | `Stryv/` | The app: menu bar popover, daemon client and installer, browser overlay, focus music |
 | `StryvCoreTests/` | Swift Testing tests for the engine (temporary files and fake clocks, no root) |
