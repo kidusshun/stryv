@@ -16,7 +16,8 @@ the rest of the original Electron app (in the repo root) will move here over tim
   which keeps working while `youtube.com` is blocked) runs in an invisible window. Stryv's own
   controls drive it: play/pause, previous/next, seek, and a volume level that's remembered and
   re-applied on every track. An Audio/Video switch moves the player into the popover without
-  interrupting playback. Stryv caches each playlist's track list from its YouTube page and
+  interrupting playback. Audio mode fetches the smallest picture (144p) to save data; the sound
+  quality stays the same. Stryv caches each playlist's track list from its YouTube page and
   plays it as an explicit queue, which works even where YouTube's playlist embed refuses a
   list, and while youtube.com is blocked. You can pick any track, and a playlist picks up at the
   track that played last. A single video or Short works too, and repeats until

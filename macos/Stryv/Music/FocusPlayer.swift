@@ -50,7 +50,10 @@ final class FocusPlayer: NSObject, ObservableObject {
 
     /// Show the video in the popover instead of playing audio only. Remembered.
     @Published var showsVideo: Bool {
-        didSet { UserDefaults.standard.set(showsVideo, forKey: Keys.showsVideo) }
+        didSet {
+            UserDefaults.standard.set(showsVideo, forKey: Keys.showsVideo)
+            if showsVideo != oldValue { applyVideoQuality() }
+        }
     }
 
     private let webView: WKWebView
@@ -362,6 +365,12 @@ final class FocusPlayer: NSObject, ObservableObject {
         run("p.unMute(); p.setVolume(\(Int(volume.rounded())))")
     }
 
+    /// Nobody sees the picture in audio mode, so fetch the smallest one (144p) to save data.
+    /// YouTube keeps the same audio quality. The page holds this setting across tracks.
+    private func applyVideoQuality() {
+        run("window.stryvSetQuality && window.stryvSetQuality('\(showsVideo ? "auto" : "tiny")')")
+    }
+
     fileprivate func receive(_ body: Any) {
         guard !isAwaitingPage, let message = body as? [String: Any] else { return }
         if let error = message["error"] as? Int {
@@ -400,6 +409,7 @@ final class FocusPlayer: NSObject, ObservableObject {
         if message["ready"] as? Bool == true || videoID != previousVideo || (!wasPlaying && state == .playing) {
             applyVolume()
         }
+        if message["ready"] as? Bool == true { applyVideoQuality() }
     }
 
     private var unplayableMessage: String {
@@ -451,7 +461,16 @@ final class FocusPlayer: NSObject, ObservableObject {
       const attach = () => {
         const p = document.getElementById('movie_player');
         if (!p || !p.addEventListener || !p.getPlayerState) { setTimeout(attach, 250); return; }
-        p.addEventListener('onStateChange', () => post());
+        // YouTube goes back to automatic quality on every track. Repeating the setting at each
+        // state change catches a new track before any of its video is fetched, and does
+        // nothing when it's already set.
+        let quality = 'auto';
+        const applyQuality = () => { if (p.setPlaybackQualityRange) p.setPlaybackQualityRange(quality, quality); };
+        window.stryvSetQuality = (value) => { quality = value; applyQuality(); };
+        p.addEventListener('onStateChange', () => {
+          if (quality !== 'auto') applyQuality();
+          post();
+        });
         p.addEventListener('onError', (code) => window.webkit.messageHandlers.stryvPlayer.postMessage({ error: Number(code) }));
         setInterval(() => { if (p.getPlayerState() === 1) post(); }, 1000);
         post({ ready: true });
