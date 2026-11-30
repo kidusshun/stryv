@@ -37,7 +37,7 @@ if [[ "${1:-}" == "--install" ]]; then
   echo "Installed /Applications/Stryv.app"
   # Launch Services can take a moment to register the replaced bundle; retry until it runs.
   for _ in {1..5}; do
-    open /Applications/Stryv.app
+    open /Applications/Stryv.app || true
     sleep 2
     pgrep -f "/Applications/Stryv.app/Contents/MacOS/Stryv" >/dev/null && break
   done
