@@ -1,4 +1,5 @@
 import SwiftUI
+import StryvCore
 
 /// Everything in the menu bar popover. Sections are separated by space and one hairline,
 /// on the popover's own translucent background.
@@ -30,8 +31,12 @@ struct MenuContentView: View {
 
             FocusMusicView()
 
+            Hairline().padding(.vertical, 18)
+
+            ActivityShortcuts()
+
             footer
-                .padding(.top, 22)
+                .padding(.top, 18)
         }
         .padding(18)
         .frame(width: 380)
@@ -152,5 +157,71 @@ private struct HelperNotice: View {
 
     private var buttonTitle: String {
         model.helperState == .notInstalled ? "Install blocker" : "Reinstall blocker"
+    }
+}
+
+/// The way into the dashboard, and intent sessions, from the menu bar.
+private struct ActivityShortcuts: View {
+    @EnvironmentObject private var tracking: TrackingModel
+    @Environment(\.dashboardActions) private var actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let intent = tracking.activeIntent {
+                ActiveIntentLine(intent: intent, category: tracking.categories.first { $0.id == intent.categoryID }) {
+                    Task { try? await tracking.stopIntent() }
+                }
+            }
+            HStack(spacing: 8) {
+                Button {
+                    actions.open(.today)
+                } label: {
+                    Label("Dashboard", systemImage: "calendar")
+                }
+                .buttonStyle(QuietButtonStyle())
+                .keyboardShortcut("d")
+                .help("Open the dashboard (⌘D)")
+
+                if tracking.activeIntent == nil {
+                    Button {
+                        actions.composeIntent()
+                    } label: {
+                        Label("Intent session", systemImage: "scope")
+                    }
+                    .buttonStyle(QuietButtonStyle())
+                    .disabled(tracking.categories.isEmpty)
+                    .help("Count a stretch of time toward a category on purpose")
+                }
+            }
+        }
+    }
+}
+
+private struct ActiveIntentLine: View {
+    let intent: ActivityIntent
+    let category: ActivityCategory?
+    let stop: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 15)) { context in
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(category?.color ?? Theme.ember)
+                    .frame(width: 7, height: 7)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(intent.name)
+                        .font(TypeScale.bodyStrong)
+                        .lineLimit(1)
+                    Text("\(category?.name ?? "Intent session") · \(Format.menuBarRemaining(intent.endsAt.timeIntervalSince(context.date))) left")
+                        .font(TypeScale.meta)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Button("End", action: stop)
+                    .buttonStyle(TextActionStyle())
+                    .accessibilityLabel("End intent session")
+            }
+            .accessibilityElement(children: .combine)
+        }
     }
 }
