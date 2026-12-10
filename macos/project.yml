@@ -47,6 +47,7 @@ targets:
         buildPhase: resources
     dependencies:
       - target: StryvCore
+      - sdk: libsqlite3.tbd
       - target: StryvBlockd
         embed: true
         codeSign: false

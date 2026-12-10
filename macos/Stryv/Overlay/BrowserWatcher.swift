@@ -18,19 +18,7 @@ struct BlockedPageMatch: Equatable {
 ///   blocked domains.
 @MainActor
 final class BrowserWatcher {
-    static let browserBundleIdentifiers: Set<String> = [
-        "com.apple.Safari", "com.apple.SafariTechnologyPreview",
-        "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
-        "org.chromium.Chromium",
-        "com.brave.Browser", "com.brave.Browser.beta", "com.brave.Browser.nightly",
-        "com.microsoft.edgemac", "com.microsoft.edgemac.Beta", "com.microsoft.edgemac.Dev", "com.microsoft.edgemac.Canary",
-        "com.operasoftware.Opera", "com.operasoftware.OperaGX",
-        "com.vivaldi.Vivaldi",
-        "company.thebrowser.Browser", "company.thebrowser.dia",
-        "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
-        "app.zen-browser.zen",
-        "com.kagi.kagimacOS",
-    ]
+    nonisolated static let browserBundleIdentifiers = ActivityBrowser.bundleIdentifiers
 
     private static let appNotifications = [
         kAXFocusedWindowChangedNotification,

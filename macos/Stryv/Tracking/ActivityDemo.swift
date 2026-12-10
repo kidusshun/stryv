@@ -1,0 +1,66 @@
+import Foundation
+import StryvCore
+
+enum ActivityDemo {
+    private struct Block {
+        let start: (Int, Int)
+        let minutes: Int
+        let app: String
+        let title: String?
+        let host: String?
+        let category: String
+        let bundle: String
+
+        init(
+            _ hour: Int, _ minute: Int, _ minutes: Int, _ app: String, _ category: String,
+            _ bundle: String = "", title: String? = nil, host: String? = nil
+        ) {
+            start = (hour, minute)
+            self.minutes = minutes
+            self.app = app
+            self.title = title
+            self.host = host
+            self.category = category
+            self.bundle = bundle
+        }
+    }
+
+    private static let sampleDay = [
+        Block(8, 15, 40, "Notion", "work", "notion.id", title: "Weekly plan"),
+        Block(9, 0, 72, "Xcode", "work", "com.apple.dt.Xcode", title: "Stryv — Activity tracking"),
+        Block(10, 12, 23, "Break", ActivityDefaults.breakID),
+        Block(10, 35, 52, "Figma", "creative", "com.figma.Desktop", title: "Dashboard explorations"),
+        Block(11, 28, 12, "Slack", "communication", "com.tinyspeck.slackmacgap", title: "#design-feedback | Studio"),
+        Block(11, 42, 13, "Slack", "communication", "com.tinyspeck.slackmacgap", title: "Riley Chen | Studio"),
+        Block(11, 58, 35, "Safari", "learning", "com.apple.Safari", title: "SwiftUI layout", host: "developer.apple.com"),
+        Block(12, 33, 53, "Break", ActivityDefaults.breakID),
+        Block(13, 26, 64, "Xcode", "work", "com.apple.dt.Xcode", title: "Stryv — Calendar"),
+        Block(14, 31, 26, "Mail", "communication", "com.apple.mail", title: "Inbox"),
+        Block(15, 2, 34, "Figma", "creative", "com.figma.Desktop", title: "Color and type"),
+        Block(15, 38, 12, "Safari", "entertainment", "com.apple.Safari", title: "A Quiet Walk Through Kyoto — YouTube", host: "youtube.com"),
+        Block(15, 51, 8, "Chrome", "entertainment", "com.google.Chrome", title: "Making Better Espresso at Home — YouTube", host: "youtube.com"),
+        Block(16, 0, 4, "Safari", "entertainment", "com.apple.Safari", host: "youtube.com"),
+        Block(16, 9, 39, "Safari", "work", "com.apple.Safari", title: "Pull requests", host: "github.com"),
+        Block(16, 52, 26, "Photos", "personal", "com.apple.Photos", title: "Favorites"),
+    ]
+
+    static func records(for interval: DateInterval, calendar: Calendar) -> [ActivityRecord] {
+        let today = calendar.startOfDay(for: Date())
+        guard let offset = calendar.dateComponents([.day], from: interval.start, to: today).day,
+              (0...2).contains(offset) else { return [] }
+        let blocks = offset == 0 ? sampleDay[...] : sampleDay.dropFirst(offset * 2).dropLast(offset)
+        return blocks.enumerated().compactMap { index, block in
+            guard let start = calendar.date(
+                bySettingHour: block.start.0, minute: block.start.1, second: 0, of: interval.start
+            ) else { return nil }
+            let identity = ActivityIdentity(
+                appName: block.app, bundleIdentifier: block.bundle, windowTitle: block.title,
+                domain: block.host, isBreak: block.category == ActivityDefaults.breakID
+            )
+            return ActivityRecord(
+                id: "demo-\(offset)-\(index)", startedAt: start, endedAt: start.addingTimeInterval(Double(block.minutes * 60)),
+                identity: identity, categoryID: block.category
+            )
+        }
+    }
+}

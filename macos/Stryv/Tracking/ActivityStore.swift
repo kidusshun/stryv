@@ -1,0 +1,352 @@
+import Foundation
+import SQLite3
+import StryvCore
+
+struct ActivityPreferences: Codable {
+    var categories = ActivityDefaults.categories
+    var rules = ActivityDefaults.rules
+    var intent: ActivityIntent?
+    var paused = false
+
+    var browsingCategoryID: String? {
+        let browsing = ActivityDefaults.browsingCategory
+        return categories.first { $0.id == browsing.id }?.id
+            ?? categories.first { $0.name.caseInsensitiveCompare(browsing.name) == .orderedSame }?.id
+    }
+}
+
+struct ActivityRecord: Sendable {
+    let id: String
+    let startedAt: Date
+    let endedAt: Date
+    let identity: ActivityIdentity
+    let categoryID: String
+
+    func session(in interval: DateInterval, categories: [String: ActivityCategory]) -> ActivitySession? {
+        let start = max(startedAt, interval.start)
+        let end = min(endedAt, interval.end)
+        guard end > start,
+              let category = categories[categoryID] ?? categories[ActivityDefaults.uncategorizedID] else { return nil }
+        return ActivitySession(id: id, startedAt: start, endedAt: end, activity: identity, category: category)
+    }
+}
+
+struct ActivityCategoryChange: Sendable {
+    let id: String
+    let previousCategoryID: String?
+}
+
+struct CategoryChangePreview: Sendable {
+    let categoryID: String
+    let changes: [ActivityCategoryChange]
+    let seconds: TimeInterval
+
+    var count: Int { changes.count }
+
+    init(
+        records: [ActivityRecord], startingIn interval: DateInterval,
+        field: ActivityMatchField, pattern: String, categoryID: String, knownCategories: Set<String>
+    ) {
+        self.categoryID = categoryID
+        var changes: [ActivityCategoryChange] = []
+        var seconds: TimeInterval = 0
+        for record in records {
+            let displayedCategory = knownCategories.contains(record.categoryID)
+                ? record.categoryID : ActivityDefaults.uncategorizedID
+            guard !record.identity.isBreak, displayedCategory != categoryID,
+                  record.startedAt >= interval.start, record.startedAt < interval.end,
+                  record.endedAt > record.startedAt,
+                  field.matches(pattern, activity: record.identity)
+            else { continue }
+            changes.append(ActivityCategoryChange(id: record.id, previousCategoryID: record.categoryID))
+            seconds += record.endedAt.timeIntervalSince(record.startedAt)
+        }
+        self.changes = changes
+        self.seconds = seconds
+    }
+}
+
+/// A single connection owned by its serial queue, including all statements and writes.
+final class ActivityStore: @unchecked Sendable {
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    private let queue = DispatchQueue(label: "com.stryv.activity-store", qos: .utility)
+    private let connection: OpaquePointer
+
+    init(url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK,
+              let handle else {
+            sqlite3_close(handle)
+            throw StoreError.openFailed
+        }
+        connection = handle
+    }
+
+    deinit { sqlite3_close(connection) }
+
+    func load() throws -> ActivityPreferences {
+        try queue.sync {
+            sqlite3_busy_timeout(connection, 1500)
+            let version = try statement("PRAGMA user_version") { query in
+                try step(query) == SQLITE_ROW ? sqlite3_column_int(query, 0) : 0
+            }
+            guard version <= 2 else { throw StoreError.unsupportedVersion }
+            if version == 0 {
+                try execute("""
+                    BEGIN;
+                    CREATE TABLE IF NOT EXISTS tracking_preferences (
+                        id INTEGER PRIMARY KEY CHECK (id = 1), payload BLOB NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS activity_sessions (
+                        id TEXT PRIMARY KEY NOT NULL,
+                        started_at REAL NOT NULL,
+                        ended_at REAL NOT NULL,
+                        app_name TEXT NOT NULL,
+                        bundle_identifier TEXT NOT NULL,
+                        window_title TEXT,
+                        domain TEXT,
+                        is_break INTEGER NOT NULL,
+                        category_id TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS activity_sessions_ended_at ON activity_sessions(ended_at);
+                    PRAGMA user_version = 1;
+                    COMMIT;
+                    """)
+            }
+            if version < 2 { return try migrateBrowsingCategory() }
+            return try loadStoredPreferences() ?? ActivityPreferences()
+        }
+    }
+
+    private func loadStoredPreferences() throws -> ActivityPreferences? {
+        try statement("SELECT payload FROM tracking_preferences WHERE id = 1") { query in
+            guard try step(query) == SQLITE_ROW else { return nil }
+            guard let bytes = sqlite3_column_blob(query, 0) else { throw StoreError.invalidPreferences }
+            let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(query, 0)))
+            return try JSONDecoder().decode(ActivityPreferences.self, from: data)
+        }
+    }
+
+    private func migrateBrowsingCategory() throws -> ActivityPreferences {
+        try execute("BEGIN IMMEDIATE")
+        do {
+            var preferences = try loadStoredPreferences() ?? ActivityPreferences()
+            let existingBrowsingID = preferences.browsingCategoryID
+            if existingBrowsingID == nil {
+                preferences.categories.append(ActivityDefaults.browsingCategory)
+                try writePreferences(preferences)
+            }
+            let browserIDs = ActivityBrowser.bundleIdentifiers.sorted()
+            let placeholders = Array(repeating: "?", count: browserIDs.count).joined(separator: ", ")
+            try statement("""
+                UPDATE activity_sessions SET category_id = ?
+                WHERE category_id = ? AND is_break = 0
+                  AND (domain IS NULL OR trim(domain, char(9, 10, 11, 12, 13, 32)) = '')
+                  AND bundle_identifier COLLATE NOCASE IN (\(placeholders))
+                """) { query in
+                try bind(existingBrowsingID ?? ActivityDefaults.browsingCategory.id, to: query, at: 1)
+                try bind(ActivityDefaults.uncategorizedID, to: query, at: 2)
+                for (index, bundleID) in browserIDs.enumerated() {
+                    try bind(bundleID, to: query, at: Int32(index + 3))
+                }
+                _ = try step(query)
+            }
+            try execute("PRAGMA user_version = 2; COMMIT;")
+            return preferences
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    func save(_ preferences: ActivityPreferences) throws {
+        try queue.sync { try writePreferences(preferences) }
+    }
+
+    private func writePreferences(_ preferences: ActivityPreferences) throws {
+        let data = try JSONEncoder().encode(preferences)
+        try statement("REPLACE INTO tracking_preferences (id, payload) VALUES (1, ?)") { query in
+            let result = data.withUnsafeBytes { buffer in
+                sqlite3_bind_blob(query, 1, buffer.baseAddress, Int32(buffer.count), Self.transient)
+            }
+            guard result == SQLITE_OK else { throw databaseError }
+            _ = try step(query)
+        }
+    }
+
+    func append(_ record: ActivityRecord, onFailure: @escaping @Sendable (Error) -> Void) {
+        queue.async {
+            do {
+                try self.insert(record)
+            } catch {
+                onFailure(error)
+            }
+        }
+    }
+
+    func flush() { queue.sync {} }
+
+    func records(in interval: DateInterval) async throws -> [ActivityRecord] {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                continuation.resume(with: Result { try self.select(in: interval) })
+            }
+        }
+    }
+
+    func previewCategoryChanges(
+        startingIn interval: DateInterval, field: ActivityMatchField, pattern: String,
+        categoryID: String, knownCategories: Set<String>
+    ) async throws -> CategoryChangePreview {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                continuation.resume(with: Result {
+                    try CategoryChangePreview(
+                        records: self.select(in: interval), startingIn: interval,
+                        field: field, pattern: pattern, categoryID: categoryID, knownCategories: knownCategories
+                    )
+                })
+            }
+        }
+    }
+
+    func updateCategories(_ changes: [ActivityCategoryChange], to categoryID: String) async throws {
+        guard !changes.isEmpty else { return }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                continuation.resume(with: Result {
+                    try self.updateStoredCategories(changes, to: categoryID)
+                })
+            }
+        }
+    }
+
+    private func updateStoredCategories(_ changes: [ActivityCategoryChange], to categoryID: String) throws {
+        try execute("BEGIN IMMEDIATE")
+        do {
+            try statement("""
+                UPDATE activity_sessions SET category_id = ?1
+                WHERE id = ?2 AND is_break = 0 AND (?3 IS NULL OR category_id = ?3)
+                """) { query in
+                for change in changes {
+                    try bind(categoryID, to: query, at: 1)
+                    try bind(change.id, to: query, at: 2)
+                    try bind(change.previousCategoryID, to: query, at: 3)
+                    _ = try step(query)
+                    guard sqlite3_changes(connection) == 1 else {
+                        throw change.previousCategoryID == nil ? StoreError.missingVisit : StoreError.stalePreview
+                    }
+                    guard sqlite3_reset(query) == SQLITE_OK else { throw databaseError }
+                }
+            }
+            try execute("COMMIT")
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    private func insert(_ record: ActivityRecord) throws {
+        try statement("""
+            INSERT INTO activity_sessions
+                (id, started_at, ended_at, app_name, bundle_identifier, window_title, domain, is_break, category_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """) { query in
+            try bind(record.id, to: query, at: 1)
+            guard sqlite3_bind_double(query, 2, record.startedAt.timeIntervalSinceReferenceDate) == SQLITE_OK,
+                  sqlite3_bind_double(query, 3, record.endedAt.timeIntervalSinceReferenceDate) == SQLITE_OK,
+                  sqlite3_bind_int(query, 8, record.identity.isBreak ? 1 : 0) == SQLITE_OK else { throw databaseError }
+            try bind(record.identity.appName, to: query, at: 4)
+            try bind(record.identity.bundleIdentifier, to: query, at: 5)
+            try bind(record.identity.windowTitle, to: query, at: 6)
+            try bind(record.identity.domain, to: query, at: 7)
+            try bind(record.categoryID, to: query, at: 9)
+            _ = try step(query)
+        }
+    }
+
+    private func select(in interval: DateInterval) throws -> [ActivityRecord] {
+        try statement("""
+            SELECT id, started_at, ended_at, app_name, bundle_identifier, window_title, domain, is_break, category_id
+            FROM activity_sessions WHERE ended_at > ? AND started_at < ? ORDER BY started_at
+            """) { query in
+            guard sqlite3_bind_double(query, 1, interval.start.timeIntervalSinceReferenceDate) == SQLITE_OK,
+                  sqlite3_bind_double(query, 2, interval.end.timeIntervalSinceReferenceDate) == SQLITE_OK
+            else { throw databaseError }
+            var records: [ActivityRecord] = []
+            while try step(query) == SQLITE_ROW {
+                guard let id = string(query, 0), let name = string(query, 3),
+                      let bundleID = string(query, 4), let categoryID = string(query, 8)
+                else { throw StoreError.invalidSession }
+                records.append(ActivityRecord(
+                    id: id,
+                    startedAt: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(query, 1)),
+                    endedAt: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(query, 2)),
+                    identity: ActivityIdentity(
+                        appName: name, bundleIdentifier: bundleID,
+                        windowTitle: string(query, 5), domain: string(query, 6), isBreak: sqlite3_column_int(query, 7) == 1
+                    ),
+                    categoryID: categoryID
+                ))
+            }
+            return records
+        }
+    }
+
+    private func execute(_ sql: String) throws {
+        guard sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK else { throw databaseError }
+    }
+
+    private func statement<Value>(_ sql: String, _ body: (OpaquePointer) throws -> Value) throws -> Value {
+        var query: OpaquePointer?
+        guard sqlite3_prepare_v2(connection, sql, -1, &query, nil) == SQLITE_OK, let query else { throw databaseError }
+        defer { sqlite3_finalize(query) }
+        return try body(query)
+    }
+
+    private func step(_ query: OpaquePointer) throws -> Int32 {
+        let result = sqlite3_step(query)
+        guard result == SQLITE_DONE || result == SQLITE_ROW else { throw databaseError }
+        return result
+    }
+
+    private func bind(_ value: String?, to query: OpaquePointer, at index: Int32) throws {
+        let result: Int32
+        if let value {
+            result = value.withCString { sqlite3_bind_text(query, index, $0, -1, Self.transient) }
+        } else {
+            result = sqlite3_bind_null(query, index)
+        }
+        guard result == SQLITE_OK else { throw databaseError }
+    }
+
+    private func string(_ query: OpaquePointer, _ index: Int32) -> String? {
+        guard let value = sqlite3_column_text(query, index) else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: value, count: Int(sqlite3_column_bytes(query, index))), as: UTF8.self)
+    }
+
+    private var databaseError: StoreError {
+        StoreError.sqlite(String(cString: sqlite3_errmsg(connection)))
+    }
+}
+
+private enum StoreError: LocalizedError {
+    case openFailed, unsupportedVersion, invalidPreferences, invalidSession, sqlite(String)
+    case missingVisit, stalePreview
+
+    var errorDescription: String? {
+        switch self {
+        case .openFailed: "Stryv couldn’t open its local activity database."
+        case .unsupportedVersion: "This activity database needs a newer version of Stryv."
+        case .invalidPreferences: "Stryv couldn’t read its tracking settings."
+        case .invalidSession: "Stryv couldn’t read an activity session."
+        case .missingVisit: "This visit can’t be changed."
+        case .stalePreview: "Some visits changed. Preview the range again before applying."
+        case .sqlite: "Stryv couldn’t access its local activity database."
+        }
+    }
+}
