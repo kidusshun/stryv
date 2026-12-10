@@ -66,6 +66,7 @@ targets:
       base:
         PRODUCT_NAME: Stryv
         PRODUCT_BUNDLE_IDENTIFIER: com.stryv.mac
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_HARDENED_RUNTIME: YES
         COMBINE_HIDPI_IMAGES: YES
 
