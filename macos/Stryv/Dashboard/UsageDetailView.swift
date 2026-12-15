@@ -187,8 +187,7 @@ struct UsageBrowser: View {
     }
 }
 
-/// Every app and website of the day, ranked as in the report, with the open one selected.
-/// ↑ and ↓ move.
+/// Every app and website of the day, ranked as in the report, with the open one selected. ↑ and ↓ move.
 private struct UsageListPanel: View {
     let layout: DayLayout?
     @Binding var selection: ActivityUsageID?

@@ -461,10 +461,11 @@ struct DailyReportPanel: View {
         if let report, !report.usage.combined.isEmpty {
             let items = report.usage.combined
             let maxSeconds = items.first?.seconds ?? 1
-            let shown = showsAllItems ? items[...] : items.prefix(Self.itemLimit)
+            let ranked = Array(items.enumerated())
+            let shown = showsAllItems ? ranked[...] : ranked.prefix(Self.itemLimit)
             let hovered = hoveredKey
             VStack(spacing: 2) {
-                ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
+                ForEach(shown, id: \.element.id) { index, item in
                     ReportUsageRow(
                         item: item,
                         share: item.seconds / report.activeSeconds,

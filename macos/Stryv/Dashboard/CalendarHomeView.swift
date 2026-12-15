@@ -274,7 +274,7 @@ struct CalendarHomeView: View {
         .background {
             // Esc goes back from one category, app or website to the whole week.
             if hasWeekFocus {
-                Button("Show all screen time", action: clearWeekFocus)
+                Button("Show the whole week", action: clearWeekFocus)
                     .keyboardShortcut(.cancelAction)
                     .opacity(0)
                     .allowsHitTesting(false)

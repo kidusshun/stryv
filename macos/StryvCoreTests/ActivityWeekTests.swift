@@ -46,6 +46,37 @@ struct ActivityWeekTests {
         #expect(week.usage.combined.map(\.seconds) == [3_600, 1_800])
     }
 
+    @Test func chartGroupsUseDailySharesAndPreserveEveryCategorySecond() throws {
+        let calendar = try calendar(in: "UTC")
+        let start = try date(2026, 3, 2, calendar: calendar)
+        let interval = try #require(calendar.dateInterval(of: .weekOfYear, for: start))
+        let parts: [(String, TimeInterval)] = [("work", 80), ("learning", 6), ("creative", 5), ("browsing", 4), ("music", 3), ("personal", 2)]
+        var offset: TimeInterval = 0
+        let sessions = parts.map { id, seconds in
+            defer { offset += seconds }
+            return ActivitySession(
+                id: id, startedAt: start.addingTimeInterval(offset), endedAt: start.addingTimeInterval(offset + seconds),
+                activity: .init(appName: id, bundleIdentifier: id),
+                category: .init(id: id, name: id, colorHex: "#95B99B")
+            )
+        }
+        let week = ActivityWeek(interval: interval, sessions: sessions, asOf: interval.end, calendar: calendar)
+        let day = try #require(week.days.first)
+
+        let groups = day.chartGroups(minimumShare: 0.05)
+        #expect(groups.map(\.representative.id) == ["work", "learning", "creative", "browsing"])
+        #expect(groups.map(\.seconds) == [80, 6, 5, 9])
+        #expect(groups.last?.totals.map(\.id) == ["browsing", "music", "personal"])
+        #expect(groups.last?.isGrouped == true)
+        #expect(groups.flatMap(\.totals).map(\.seconds) == day.totals.map(\.seconds))
+
+        let compact = day.chartGroups(minimumShare: 0.25)
+        #expect(compact.map(\.seconds) == [100])
+        #expect(compact.first?.representative.id == "work")
+        #expect(week.days.dropFirst().allSatisfy { $0.chartGroups(minimumShare: 0.05).isEmpty })
+        #expect(day.chartGroups(minimumShare: 0.03).contains { $0.representative.id == "browsing" && !$0.isGrouped })
+    }
+
     private func calendar(in timeZone: String) throws -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: timeZone))

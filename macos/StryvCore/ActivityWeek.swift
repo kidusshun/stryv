@@ -3,10 +3,44 @@ import Foundation
 /// Screen time for a calendar week, with calendar-day buckets and one combined usage ranking.
 public struct ActivityWeek: Sendable {
     public struct Day: Identifiable, Sendable {
+        public struct ChartGroup: Sendable {
+            /// The constituent category totals, largest first.
+            public let totals: [ActivityCategoryTotal]
+            public let representative: ActivityCategory
+            public var seconds: TimeInterval { totals.reduce(0) { $0 + $1.seconds } }
+            public var isGrouped: Bool { totals.count > 1 }
+        }
+
         public var id: Date { date }
         public let date: Date
         public let totals: [ActivityCategoryTotal]
         public var activeSeconds: TimeInterval { totals.reduce(0) { $0 + $1.seconds } }
+
+        /// Condenses small slices for display without changing any category totals. A small
+        /// remainder that still falls below the threshold joins the smallest visible slice.
+        public func chartGroups(minimumShare: Double) -> [ChartGroup] {
+            let cutoff = activeSeconds * min(1, max(0, minimumShare))
+            var visible: [ChartGroup] = []
+            var small: [ActivityCategoryTotal] = []
+            for total in totals {
+                if total.seconds >= cutoff {
+                    visible.append(ChartGroup(totals: [total], representative: total.category))
+                } else {
+                    small.append(total)
+                }
+            }
+            guard let largestSmall = small.first else { return visible }
+
+            let remainder = ChartGroup(totals: small, representative: largestSmall.category)
+            if remainder.seconds < cutoff, let smallestVisible = visible.popLast() {
+                visible.append(ChartGroup(
+                    totals: smallestVisible.totals + small, representative: smallestVisible.representative
+                ))
+            } else {
+                visible.append(remainder)
+            }
+            return visible
+        }
     }
 
     public let interval: DateInterval

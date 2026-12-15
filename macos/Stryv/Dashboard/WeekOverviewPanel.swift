@@ -34,26 +34,79 @@ enum WeekChartFocus {
     }
 }
 
-/// One column of the week chart, with the stack it draws.
+/// One column of the week chart, with the stack it draws. The bar and the day list's meter
+/// draw the same segments; the readout and VoiceOver also have the day's exact `totals`.
 private struct WeekColumn: Identifiable {
+    /// One color band. Categories too small to see on their own share a band with others and
+    /// take the color of its largest member, the `name` it leads with.
     struct Segment: Identifiable {
         let id: String
         let name: String
         let tone: CategoryTone
-        let seconds: TimeInterval
+        /// The time `name` itself has, never the band's whole time.
+        let ownSeconds: TimeInterval
+        /// Smaller categories drawn in this band, largest first.
+        let others: [ActivityCategoryTotal]
         var color: Color { tone.base }
+        var isGrouped: Bool { !others.isEmpty }
+        var seconds: TimeInterval { others.reduce(ownSeconds) { $0 + $1.seconds } }
+
+        init(id: String, name: String, tone: CategoryTone, seconds: TimeInterval) {
+            self.id = id
+            self.name = name
+            self.tone = tone
+            ownSeconds = seconds
+            others = []
+        }
+
+        init(_ group: ActivityWeek.Day.ChartGroup) {
+            let lead = group.totals.first { $0.category.id == group.representative.id }
+            id = group.representative.id
+            name = group.representative.name
+            tone = group.representative.tone
+            ownSeconds = lead?.seconds ?? 0
+            others = group.totals.filter { $0.category.id != group.representative.id }
+        }
+
+        /// "Work 2h", or "Email 9m + 3 smaller 13m": each figure is the time of exactly what it
+        /// names. The smaller ones are named in the readout's help and in VoiceOver.
+        var label: String {
+            let own = "\(name) \(DashFormat.duration(ownSeconds))"
+            guard isGrouped else { return own }
+            let rest = others.reduce(0) { $0 + $1.seconds }
+            return "\(own) + \(others.count) smaller \(DashFormat.duration(rest))"
+        }
     }
 
     let date: Date
     let isToday: Bool
     /// After today: nothing can be recorded yet.
     let isFuture: Bool
-    /// Bottom to top.
+    /// Bottom to top, largest first.
     let segments: [Segment]
+    /// Every category that day with its exact time, largest first.
+    let totals: [ActivityCategoryTotal]
     /// All active time that day, whatever the chart shows.
     let activeSeconds: TimeInterval
     var id: Date { date }
     var seconds: TimeInterval { segments.reduce(0) { $0 + $1.seconds } }
+    var hasGroupedSegments: Bool { segments.contains(where: \.isGrouped) }
+
+    /// Where each segment starts and ends along `length`, from the base: snapped to whole
+    /// pixels so neighbors meet exactly, with no seam and no gap between them.
+    func edges(along length: CGFloat, displayScale: CGFloat) -> [CGFloat] {
+        let total = seconds
+        guard total > 0, length > 0 else { return Array(repeating: 0, count: segments.count + 1) }
+        let scale = max(1, displayScale)
+        var edges: [CGFloat] = [0]
+        var running: TimeInterval = 0
+        for segment in segments {
+            running += segment.seconds
+            edges.append((length * CGFloat(running / total) * scale).rounded() / scale)
+        }
+        edges[edges.count - 1] = length
+        return edges
+    }
 }
 
 /// The week as seven stacked day bars with the daily average, then the same days as a list.
@@ -71,6 +124,12 @@ struct WeekOverviewPanel: View {
 
     private static let plotHeight: CGFloat = 188
     private static let axisWidth: CGFloat = 34
+    /// The bar's floor: a day with any time never draws shorter than this.
+    fileprivate static let minimumBarHeight: CGFloat = 3
+    /// Categories under this share of a day's time are drawn together.
+    private static let minimumShare = 0.05
+    /// The thinnest band a category gets on its own; on a short bar it raises the share.
+    private static let minimumSegmentHeight: CGFloat = 3
     /// Most categories named in the legend before the rest are left to the report.
     private static let legendLimit = 4
 
@@ -87,7 +146,7 @@ struct WeekOverviewPanel: View {
                     stats(columns)
                     readout(columns)
                     chart(columns)
-                    footnote
+                    footnote(columns)
                 }
             }
             DashPanel(padding: 10) {
@@ -101,17 +160,16 @@ struct WeekOverviewPanel: View {
 
     private func columns(for week: ActivityWeek) -> [WeekColumn] {
         let today = calendar.startOfDay(for: Date())
-        // One stacking order for the whole week, largest category at the bottom.
-        let order = week.usage.activeTotals.map(\.category)
+        // The scale the chart draws all activity at, so a band's share fits its real height.
+        let axis = WeekAxis(maxSeconds: max(week.days.map(\.activeSeconds).max() ?? 0, week.averageDailySeconds))
         return week.days.map { day in
             let segments: [WeekColumn.Segment]
             switch focus {
             case nil:
-                segments = order.compactMap { category in
-                    guard let seconds = day.totals.first(where: { $0.category.id == category.id })?.seconds,
-                          seconds > 0 else { return nil }
-                    return .init(id: category.id, name: category.name, tone: category.tone, seconds: seconds)
-                }
+                // Each day stacks its own largest category at the bottom.
+                segments = day.chartGroups(minimumShare: Self.minimumShare(for: day.activeSeconds, scale: axis.top))
+                    .filter { $0.seconds > 0 }
+                    .map(WeekColumn.Segment.init)
             case .category(let category):
                 let seconds = day.totals.first { $0.category.id == category.id }?.seconds ?? 0
                 segments = seconds > 0 ? [.init(id: category.id, name: category.name, tone: category.tone, seconds: seconds)] : []
@@ -121,9 +179,17 @@ struct WeekOverviewPanel: View {
             }
             return WeekColumn(
                 date: day.date, isToday: day.date == today, isFuture: day.date > today,
-                segments: segments, activeSeconds: day.activeSeconds
+                segments: segments, totals: day.totals, activeSeconds: day.activeSeconds
             )
         }
+    }
+
+    /// 5% of the day, or more on a short bar so no band is thinner than a few points. A bar
+    /// too short to hold two such bands draws as one, in its largest category's color.
+    private static func minimumShare(for seconds: TimeInterval, scale: TimeInterval) -> Double {
+        guard seconds > 0, scale > 0 else { return minimumShare }
+        let height = max(minimumBarHeight, plotHeight * CGFloat(seconds / scale))
+        return min(1, max(minimumShare, Double(minimumSegmentHeight / height)))
     }
 
     /// An item's time within one calendar day. A visit across midnight counts on each side.
@@ -246,6 +312,7 @@ struct WeekOverviewPanel: View {
         HStack(spacing: 12) {
             Text(column.date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
                 .font(DashFont.captionStrong)
+                .fixedSize()
             if column.isFuture {
                 Text("Not yet")
                     .font(DashFont.caption)
@@ -254,24 +321,55 @@ struct WeekOverviewPanel: View {
                 Text(DashFormat.duration(column.seconds))
                     .font(DashFont.captionStrong.monospacedDigit())
                     .foregroundStyle(Dash.textPrimary)
+                    .fixedSize()
                 if focus != nil, column.activeSeconds > 0 {
                     Text("of \(DashFormat.duration(column.activeSeconds))")
                         .font(DashFont.caption.monospacedDigit())
                         .foregroundStyle(Dash.textTertiary)
                 } else {
-                    ForEach(column.segments.prefix(3)) { segment in
-                        HStack(spacing: 4) {
-                            CategorySwatch(color: segment.color, size: 7)
-                            Text("\(segment.name) \(DashFormat.duration(segment.seconds))")
-                                .font(DashFont.caption.monospacedDigit())
-                                .foregroundStyle(Dash.textSecondary)
-                                .lineLimit(1)
+                    // As many bands as fit, largest first, always including a shared one.
+                    ViewThatFits(in: .horizontal) {
+                        ForEach(Array(stride(from: column.segments.count, to: 0, by: -1)), id: \.self) { limit in
+                            segmentReadout(column, limit: limit)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(1)
                 }
             }
             Spacer(minLength: 0)
         }
+    }
+
+    private func segmentReadout(_ column: WeekColumn, limit: Int) -> some View {
+        let shown = Self.readoutSegments(column.segments, limit: limit)
+        return HStack(spacing: 12) {
+            ForEach(shown) { segment in
+                HStack(spacing: 4) {
+                    CategorySwatch(color: segment.color, size: 7)
+                    Text(segment.label)
+                        .font(DashFont.caption.monospacedDigit())
+                        .foregroundStyle(Dash.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            if column.segments.count > shown.count {
+                Text("+\(column.segments.count - shown.count) more")
+                    .font(DashFont.caption)
+                    .foregroundStyle(Dash.textTertiary)
+                    .lineLimit(1)
+            }
+        }
+        .fixedSize()
+    }
+
+    /// The first `limit` bands in stacking order. A shared band is the smallest, so when it
+    /// wouldn't make the cut it takes the last place: the readout always says what it holds.
+    private static func readoutSegments(_ segments: [WeekColumn.Segment], limit: Int) -> [WeekColumn.Segment] {
+        let first = Array(segments.prefix(limit))
+        guard limit > 0, !first.contains(where: \.isGrouped),
+              let grouped = segments.dropFirst(limit).first(where: \.isGrouped) else { return first }
+        return first.dropLast() + [grouped]
     }
 
     @ViewBuilder
@@ -419,14 +517,14 @@ struct WeekOverviewPanel: View {
         .accessibilityHidden(true)
     }
 
-    private var footnote: some View {
-        Text(footnoteText)
+    private func footnote(_ columns: [WeekColumn]) -> some View {
+        Text(footnoteText(columns))
             .font(DashFont.caption)
             .foregroundStyle(Dash.textTertiary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var footnoteText: String {
+    private func footnoteText(_ columns: [WeekColumn]) -> String {
         guard let week else { return "Loading…" }
         let today = calendar.startOfDay(for: Date())
         let elapsed = week.days.filter { $0.date <= today }.count
@@ -437,7 +535,10 @@ struct WeekOverviewPanel: View {
             if case .item(let item, _, _) = focus { return "Select a day to see each \(item.name) visit then." }
             return "Select a day to open it with \(focus.name) highlighted."
         } ?? "Select a day to open it in the calendar."
-        return "\(average) Breaks aren't counted. \(action)"
+        let grouping = focus == nil && columns.contains(where: \.hasGroupedSegments)
+            ? " Categories too small to see on a day share a band in the color of the largest of them; point at the day for each one's time."
+            : ""
+        return "\(average) Breaks aren't counted.\(grouping) \(action)"
     }
 
     // MARK: Day list
@@ -515,7 +616,7 @@ private struct WeekBar: View {
     let focus: WeekChartFocus?
     let open: () -> Void
 
-    private static let gap: CGFloat = 1.5
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         Button(action: open) {
@@ -548,17 +649,25 @@ private struct WeekBar: View {
     }
 
     private var stack: some View {
-        VStack(spacing: Self.gap) {
-            ForEach(column.segments.reversed()) { segment in
-                // Solid at the core so stacked days compare cleanly, with a quiet top-lit depth.
+        let height = barHeight
+        let edges = column.edges(along: height, displayScale: displayScale)
+        let radius = min(4, height / 2)
+        return ZStack(alignment: .bottom) {
+            ForEach(Array(column.segments.enumerated()), id: \.element.id) { index, segment in
+                // Solid at the core so stacked days compare cleanly, with a quiet top-lit depth
+                // whose lift marks where one band meets the next.
                 Rectangle()
                     .fill(segment.tone.sheen)
-                    .frame(height: height(for: segment.seconds))
+                    .frame(height: edges[index + 1] - edges[index])
+                    .offset(y: -edges[index])
             }
         }
-        .frame(height: barHeight, alignment: .bottom)
+        .frame(maxWidth: .infinity)
+        .frame(height: height, alignment: .bottom)
+        // One silhouette for the whole bar: its bands meet edge to edge inside it.
         .clipShape(UnevenRoundedRectangle(
-            topLeadingRadius: 4, bottomLeadingRadius: 1.5, bottomTrailingRadius: 1.5, topTrailingRadius: 4,
+            topLeadingRadius: radius, bottomLeadingRadius: min(1.5, radius),
+            bottomTrailingRadius: min(1.5, radius), topTrailingRadius: radius,
             style: .continuous
         ))
         .overlay(alignment: .bottom) {
@@ -571,13 +680,8 @@ private struct WeekBar: View {
 
     private var barHeight: CGFloat {
         guard column.seconds > 0, scale > 0 else { return 0 }
-        let gaps = CGFloat(max(0, column.segments.count - 1)) * Self.gap
-        return max(3, plotHeight * CGFloat(column.seconds / scale)) + gaps
-    }
-
-    private func height(for seconds: TimeInterval) -> CGFloat {
-        guard scale > 0 else { return 0 }
-        return max(1, plotHeight * CGFloat(seconds / scale))
+        let height = max(WeekOverviewPanel.minimumBarHeight, plotHeight * CGFloat(column.seconds / scale))
+        return (height * displayScale).rounded() / max(1, displayScale)
     }
 
     private var dayName: String {
@@ -593,8 +697,9 @@ private struct WeekBar: View {
         if let focus {
             return "\(focus.title) \(DashFormat.spoken(column.seconds)), of \(DashFormat.spoken(column.activeSeconds)) in all"
         }
-        let parts = column.segments.reversed().map { "\($0.name) \(DashFormat.spoken($0.seconds))" }
-        return ([DashFormat.spoken(column.seconds)] + parts.reversed()).joined(separator: ", ")
+        // Each category's own time, whether or not the chart draws it apart.
+        let parts = column.totals.map { "\($0.category.name) \(DashFormat.spoken($0.seconds))" }
+        return ([DashFormat.spoken(column.seconds)] + parts).joined(separator: ", ")
     }
 
     private var hint: String {
@@ -609,7 +714,17 @@ private struct WeekBar: View {
             return "\(dayName): \(total) in \(item.name). Click to see each visit."
         }
         if let focus { return "\(dayName): \(total) in \(focus.name). Click to open the day." }
-        return "\(dayName): \(total). Click to open the day."
+        let shared = column.segments.filter(\.isGrouped).map(Self.sharedBandHelp)
+        return (["\(dayName): \(total)."] + shared + ["Click to open the day."]).joined(separator: " ")
+    }
+
+    /// "Email 9m, Chat 3m and Notes 1m share Email's color, too small to draw apart." Each
+    /// category keeps its own time; only the color is shared.
+    private static func sharedBandHelp(_ segment: WeekColumn.Segment) -> String {
+        let parts = [(segment.name, segment.ownSeconds)] + segment.others.map { ($0.category.name, $0.seconds) }
+        let named = parts.map { "\($0.0) \(DashFormat.duration($0.1))" }
+        let list = named.count > 1 ? named.dropLast().joined(separator: ", ") + " and " + named[named.count - 1] : named.joined()
+        return "\(list) share \(segment.name)'s color, too small to draw apart."
     }
 }
 
@@ -624,6 +739,7 @@ private struct WeekDayRow: View {
     let isHovered: Bool
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         Button(action: action) {
@@ -670,17 +786,19 @@ private struct WeekDayRow: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    /// The day's stack, scaled to the busiest day shown.
+    /// The day's stack, scaled to the busiest day shown, in the chart's own bands.
     private var meter: some View {
         GeometryReader { geometry in
             let width = geometry.size.width * CGFloat(min(1, column.seconds / max(1, maxSeconds)))
+            let edges = column.edges(along: width, displayScale: displayScale)
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.white.opacity(0.05))
-                HStack(spacing: 1) {
-                    ForEach(column.segments) { segment in
+                ZStack(alignment: .leading) {
+                    ForEach(Array(column.segments.enumerated()), id: \.element.id) { index, segment in
                         Rectangle()
                             .fill(segment.color.opacity(0.85))
-                            .frame(width: max(1, width * CGFloat(segment.seconds / max(1, column.seconds))))
+                            .frame(width: edges[index + 1] - edges[index])
+                            .offset(x: edges[index])
                     }
                 }
                 .frame(width: width, alignment: .leading)
