@@ -17,14 +17,55 @@ enum DailyReportMode: String, CaseIterable, Identifiable {
     }
 }
 
-/// The day's screen time as a donut over a ranked list, by category or by app and website.
-/// Both views add up to the same active time. Breaks stay on the timeline and are left out.
+/// What the screen-time report ranks: one day, or one week. Both count active time only;
+/// breaks are left out.
+struct ScreenTimeReport {
+    enum Scope: Equatable {
+        case day
+        case week
+    }
+
+    let scope: Scope
+    /// The first day covered, so the report can tell when it moved to another day or week.
+    let start: Date
+    let usage: ActivityUsageDay
+    let activeSeconds: TimeInterval
+    /// Something was recorded, but all of it was breaks.
+    var hasOnlyBreaks = false
+
+    var activeTotals: [ActivityCategoryTotal] { usage.activeTotals }
+
+    struct ID: Hashable {
+        let scope: Scope
+        let start: Date
+    }
+
+    var id: ID { ID(scope: scope, start: start) }
+}
+
+extension DayLayout {
+    var report: ScreenTimeReport {
+        ScreenTimeReport(
+            scope: .day, start: dayStart, usage: usage, activeSeconds: activeSeconds,
+            hasOnlyBreaks: activeSeconds == 0 && trackedSeconds > 0
+        )
+    }
+}
+
+/// Screen time as a donut over a ranked list, by category or by app and website, for a day
+/// or a week. Both views add up to the same active time. Breaks are left out.
+///
+/// For a day, a category highlights on the timeline and an app or website opens its visits.
+/// For a week, both select what the week chart shows day by day.
 struct DailyReportPanel: View {
-    let layout: DayLayout?
-    let isToday: Bool
+    let report: ScreenTimeReport?
+    /// The report covers today, or the week that includes it.
+    let isCurrent: Bool
     let status: TrackingStatus
     @Binding var mode: DailyReportMode
     @Binding var focusedCategoryID: String?
+    /// The app or website the week chart shows. Always nil for a day.
+    var selectedItemID: ActivityUsageID?
     let open: (ActivityUsageID) -> Void
     /// Scrolls the report column, with no anchor, to a view in this panel by its id.
     var scrollTo: (String) -> Void = { _ in }
@@ -45,15 +86,22 @@ struct DailyReportPanel: View {
     /// Apps and websites drawn as their own slices, one per color. The rest share one "Other" slice.
     private static let sliceLimit = sliceColors.count
     /// Slice colors for the largest apps and websites, distinct from one another on the dark canvas.
-    private static let sliceColors: [Color] = [
+    static let sliceColors: [Color] = [
         Color(hex: 0x7C8CFF), Color(hex: 0x4CC3D9), Color(hex: 0x5BC88A),
         Color(hex: 0xF2B35B), Color(hex: 0xE26D9A), Color(hex: 0xB48CFF),
     ]
-    private static let otherColor = Color(hex: 0x5E6470)
+    static let otherColor = Color(hex: 0x5E6470)
+
+    /// An app or website's color in the Apps & Sites donut and rows, by its rank.
+    static func keyColor(at index: Int) -> Color {
+        sliceColors.indices.contains(index) ? sliceColors[index] : otherColor
+    }
+
+    private var isWeek: Bool { report?.scope == .week }
 
     private var focusedTotal: ActivityCategoryTotal? {
         guard mode == .categories, let focusedCategoryID else { return nil }
-        return layout?.activeTotals.first { $0.category.id == focusedCategoryID }
+        return report?.activeTotals.first { $0.category.id == focusedCategoryID }
     }
 
     var body: some View {
@@ -86,9 +134,11 @@ struct DailyReportPanel: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .help("Show all categories on the timeline")
+                            .help(isWeek ? "Show all categories on the week chart" : "Show all categories on the timeline")
                             .accessibilityLabel("Show all categories")
-                            .accessibilityHint("Stops highlighting a category on the timeline")
+                            .accessibilityHint(
+                                isWeek ? "Stops showing one category on the week chart" : "Stops highlighting a category on the timeline"
+                            )
                         }
                         ReportModePicker(mode: $mode)
                     }
@@ -104,7 +154,7 @@ struct DailyReportPanel: View {
                 }
             }
         }
-        .onChange(of: layout?.dayStart) { _, _ in
+        .onChange(of: report?.id) { _, _ in
             showsAllItems = false
             hoveredKey = nil
         }
@@ -140,14 +190,14 @@ struct DailyReportPanel: View {
         }
     }
 
-    private func chartSlices(_ layout: DayLayout) -> [Slice] {
+    private func chartSlices(_ report: ScreenTimeReport) -> [Slice] {
         switch mode {
         case .categories:
-            return layout.activeTotals.map {
+            return report.activeTotals.map {
                 Slice(key: .category($0.category.id), name: $0.category.name, seconds: $0.seconds, color: $0.category.color)
             }
         case .appsAndSites:
-            let items = layout.usage.combined
+            let items = report.usage.combined
             var slices = items.prefix(Self.sliceLimit).enumerated().map { index, item in
                 Slice(key: .item(index), name: item.name, seconds: item.seconds, color: keyColor(at: index))
             }
@@ -183,15 +233,15 @@ struct DailyReportPanel: View {
 
     /// The color an app or website has in the donut, by its rank: its own, or Other's gray.
     private func keyColor(at index: Int) -> Color {
-        Self.sliceColors.indices.contains(index) ? Self.sliceColors[index] : Self.otherColor
+        Self.keyColor(at: index)
     }
 
     // MARK: Donut
 
     @ViewBuilder
     private var donut: some View {
-        if let layout, layout.activeSeconds > 0 {
-            let slices = chartSlices(layout)
+        if let report, report.activeSeconds > 0 {
+            let slices = chartSlices(report)
             let hovered = hoveredKey.flatMap { key in slices.first { $0.key == key } }
             Chart(slices) { slice in
                 SectorMark(
@@ -204,12 +254,12 @@ struct DailyReportPanel: View {
                 .opacity(sliceOpacity(slice, hovered: hovered))
             }
             .chartLegend(.hidden)
-            .chartBackground { _ in center(layout, hovered: hovered) }
+            .chartBackground { _ in center(report, hovered: hovered) }
             .chartOverlay { proxy in pointerTracker(proxy, slices: slices) }
             .accessibilityElement()
             .accessibilityLabel(mode == .categories ? "Screen time by category" : "Screen time by app and website")
             .accessibilityValue(
-                "\(DashFormat.spoken(layout.activeSeconds)) in all. "
+                "\(DashFormat.spoken(report.activeSeconds)) in all. "
                     + slices.map { "\($0.name) \(DashFormat.spoken($0.seconds))" }.joined(separator: ", ")
             )
         } else {
@@ -219,10 +269,10 @@ struct DailyReportPanel: View {
                     .strokeBorder(Color.white.opacity(0.06), lineWidth: 26)
                     .frame(width: 176, height: 176)
                 VStack(spacing: 2) {
-                    Text(layout == nil ? "–" : DashFormat.duration(0))
+                    Text(report == nil ? "–" : DashFormat.duration(0))
                         .font(DashFont.figure(22))
                         .foregroundStyle(Dash.textSecondary)
-                    Text(layout == nil ? "Loading…" : "screen time")
+                    Text(report == nil ? "Loading…" : centerCaption)
                         .font(DashFont.caption)
                         .foregroundStyle(Dash.textTertiary)
                 }
@@ -285,7 +335,7 @@ struct DailyReportPanel: View {
         if hoveredKey != key { hoveredKey = key }
     }
 
-    private func center(_ layout: DayLayout, hovered: Slice?) -> some View {
+    private func center(_ report: ScreenTimeReport, hovered: Slice?) -> some View {
         VStack(spacing: 2) {
             if let hovered {
                 Text(DashFormat.duration(hovered.seconds))
@@ -295,57 +345,62 @@ struct DailyReportPanel: View {
                     .foregroundStyle(Dash.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(DashFormat.percent(hovered.seconds / layout.activeSeconds))
+                Text(DashFormat.percent(hovered.seconds / report.activeSeconds))
                     .font(DashFont.caption.monospacedDigit())
                     .foregroundStyle(Dash.textTertiary)
             } else {
-                focusCenter(layout)
+                focusCenter(report)
             }
         }
         .frame(maxWidth: 104)
     }
 
     @ViewBuilder
-    private func focusCenter(_ layout: DayLayout) -> some View {
-        Text(DashFormat.duration(focusedTotal?.seconds ?? layout.activeSeconds))
+    private func focusCenter(_ report: ScreenTimeReport) -> some View {
+        Text(DashFormat.duration(focusedTotal?.seconds ?? report.activeSeconds))
             .font(DashFont.figure(24))
         if let focusedTotal {
             Text(focusedTotal.category.name)
                 .font(DashFont.caption)
                 .foregroundStyle(Dash.textSecondary)
                 .lineLimit(1)
-            Text(DashFormat.percent(focusedTotal.seconds / layout.activeSeconds))
+            Text(DashFormat.percent(focusedTotal.seconds / report.activeSeconds))
                 .font(DashFont.caption.monospacedDigit())
                 .foregroundStyle(Dash.textTertiary)
         } else {
-            Text("screen time")
+            Text(centerCaption)
                 .font(DashFont.caption)
                 .foregroundStyle(Dash.textSecondary)
         }
     }
 
+    private var centerCaption: String { isWeek ? "this week" : "screen time" }
+
     // MARK: Categories
 
     @ViewBuilder
     private var categories: some View {
-        if let layout, !layout.activeTotals.isEmpty {
+        if let report, !report.activeTotals.isEmpty {
             let hovered = hoveredKey
             VStack(spacing: 2) {
-                ForEach(layout.activeTotals) { total in
+                ForEach(report.activeTotals) { total in
                     let isOpen = focusedCategoryID == total.category.id
                     VStack(spacing: 2) {
                         ReportCategoryRow(
                             total: total,
-                            share: total.seconds / layout.activeSeconds,
+                            share: total.seconds / report.activeSeconds,
                             isChartHovered: hovered == .category(total.category.id),
                             isOpen: isOpen,
-                            isDimmed: focusedCategoryID != nil && !isOpen
+                            isDimmed: focusedCategoryID != nil && !isOpen,
+                            scope: report.scope
                         ) { toggleCategory(total.category.id) }
                         if isOpen {
                             CategoryItemsList(
                                 total: total,
-                                items: layout.usage.topItems(in: total.category.id, limit: Self.categoryItemLimit),
-                                isOutsideSites: { isOutsideSites($0, in: layout) },
+                                items: report.usage.topItems(in: total.category.id, limit: Self.categoryItemLimit),
+                                isOutsideSites: { isOutsideSites($0, in: report) },
+                                scope: report.scope,
+                                selectedItemID: selectedItemID,
                                 open: open,
                                 review: total.category.id == ActivityDefaults.uncategorizedID ? reviewUncategorized : nil
                             )
@@ -355,7 +410,11 @@ struct DailyReportPanel: View {
                 }
             }
             .padding(.horizontal, -8)
-            footnote("Select a category for its top apps and sites, highlighted on the timeline. Breaks show on the timeline but aren't counted.")
+            footnote(
+                isWeek
+                    ? "Select a category for its top apps and sites and its time on each day. Breaks aren't counted."
+                    : "Select a category for its top apps and sites, highlighted on the timeline. Breaks show on the timeline but aren't counted."
+            )
         } else {
             emptyText
         }
@@ -365,8 +424,8 @@ struct DailyReportPanel: View {
 
     @ViewBuilder
     private var appsAndSites: some View {
-        if let layout, !layout.usage.combined.isEmpty {
-            let items = layout.usage.combined
+        if let report, !report.usage.combined.isEmpty {
+            let items = report.usage.combined
             let maxSeconds = items.first?.seconds ?? 1
             let shown = showsAllItems ? items[...] : items.prefix(Self.itemLimit)
             let hovered = hoveredKey
@@ -374,11 +433,13 @@ struct DailyReportPanel: View {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { index, item in
                     ReportUsageRow(
                         item: item,
-                        share: item.seconds / layout.activeSeconds,
+                        share: item.seconds / report.activeSeconds,
                         maxSeconds: maxSeconds,
                         keyColor: keyColor(at: index),
-                        isOutsideSites: isOutsideSites(item, in: layout),
-                        isChartHovered: Self.isHovered(rank: index, by: hovered)
+                        isOutsideSites: isOutsideSites(item, in: report),
+                        isChartHovered: Self.isHovered(rank: index, by: hovered),
+                        scope: report.scope,
+                        isSelected: selectedItemID == item.id
                     ) { open(item.id) }
                 }
             }
@@ -388,7 +449,7 @@ struct DailyReportPanel: View {
                     .buttonStyle(DashButtonStyle(kind: .quiet, compact: true))
                     .padding(.leading, -8)
             }
-            footnote(appsFootnote(layout))
+            footnote(appsFootnote(report))
         } else {
             emptyText
         }
@@ -396,15 +457,16 @@ struct DailyReportPanel: View {
 
     /// A browser's row that holds only its time away from a known website. Compares the app's
     /// whole day with its report row, so a row narrowed to one category reads the same way.
-    private func isOutsideSites(_ item: ActivityUsage, in layout: DayLayout) -> Bool {
-        guard !item.id.isWebsite, let whole = layout.usage.item(for: item.id),
-              let row = layout.usage.combined.first(where: { $0.id == item.id }) else { return false }
+    private func isOutsideSites(_ item: ActivityUsage, in report: ScreenTimeReport) -> Bool {
+        guard !item.id.isWebsite, let whole = report.usage.item(for: item.id),
+              let row = report.usage.combined.first(where: { $0.id == item.id }) else { return false }
         return whole.sessions.count > row.sessions.count
     }
 
-    private func appsFootnote(_ layout: DayLayout) -> String {
-        var text = "Time on a website counts toward that site, not its browser. Select a row for each visit."
-        if layout.usage.combined.count > Self.sliceLimit {
+    private func appsFootnote(_ report: ScreenTimeReport) -> String {
+        var text = "Time on a website counts toward that site, not its browser. "
+            + (isWeek ? "Select a row for its time on each day." : "Select a row for each visit.")
+        if report.usage.combined.count > Self.sliceLimit {
             text = "Gray rows share the chart's Other slice. " + text
         }
         guard status == .needsAccessibility else { return text }
@@ -422,10 +484,10 @@ struct DailyReportPanel: View {
     }
 
     private var emptyMessage: String {
-        guard let layout else { return "Loading…" }
-        if layout.trackedSeconds > 0 { return "Only breaks were recorded on this day." }
-        if isToday { return "Your apps and sites show up here as you use your Mac." }
-        return "No screen time on this day."
+        guard let report else { return "Loading…" }
+        if report.hasOnlyBreaks { return isWeek ? "Only breaks were recorded this week." : "Only breaks were recorded on this day." }
+        if isCurrent { return "Your apps and sites show up here as you use your Mac." }
+        return isWeek ? "No screen time this week." : "No screen time on this day."
     }
 
     private func footnote(_ text: String) -> some View {
@@ -488,6 +550,7 @@ private struct ReportCategoryRow: View {
     let isOpen: Bool
     /// Another category is open.
     let isDimmed: Bool
+    let scope: ScreenTimeReport.Scope
     let toggle: () -> Void
     @State private var hovering = false
 
@@ -527,16 +590,25 @@ private struct ReportCategoryRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(isOpen ? "Close \(total.category.name)" : "Show \(total.category.name)'s top apps and sites")
+        .help(
+            isOpen
+                ? "Close \(total.category.name)"
+                : "Show \(total.category.name)'s top apps and sites\(scope == .week ? " and its time on each day" : "")"
+        )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(total.category.name)
         .accessibilityValue("\(DashFormat.spoken(total.seconds)), \(DashFormat.percent(share)), \(isOpen ? "expanded" : "collapsed")")
-        .accessibilityHint(
-            isOpen
-                ? "Hides its apps and sites and shows all categories on the timeline"
-                : "Lists its top apps and sites and highlights it on the timeline"
-        )
+        .accessibilityHint(hint)
         .accessibilityAddTraits(isOpen ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private var hint: String {
+        switch (scope, isOpen) {
+        case (.day, true): "Hides its apps and sites and shows all categories on the timeline"
+        case (.day, false): "Lists its top apps and sites and highlights it on the timeline"
+        case (.week, true): "Hides its apps and sites and shows all categories on the week chart"
+        case (.week, false): "Lists its top apps and sites and shows its time on each day on the week chart"
+        }
     }
 }
 
@@ -546,6 +618,9 @@ private struct CategoryItemsList: View {
     let total: ActivityCategoryTotal
     let items: [ActivityUsage]
     let isOutsideSites: (ActivityUsage) -> Bool
+    let scope: ScreenTimeReport.Scope
+    /// The app or website the week chart shows.
+    let selectedItemID: ActivityUsageID?
     let open: (ActivityUsageID) -> Void
     /// Opens the Uncategorized page. Only set for the Uncategorized category.
     var review: (() -> Void)?
@@ -557,7 +632,9 @@ private struct CategoryItemsList: View {
                     item: item,
                     category: total.category,
                     share: total.seconds > 0 ? item.seconds / total.seconds : 0,
-                    isOutsideSites: isOutsideSites(item)
+                    isOutsideSites: isOutsideSites(item),
+                    scope: scope,
+                    isSelected: selectedItemID == item.id
                 ) { open(item.id) }
             }
             if let review {
@@ -569,7 +646,11 @@ private struct CategoryItemsList: View {
                 .padding(.horizontal, 8)
                 .padding(.top, 6)
             }
-            Text("Time in \(total.category.name) only. Open one for its whole day.")
+            Text(
+                scope == .week
+                    ? "Time in \(total.category.name) only. Select one for its time on each day."
+                    : "Time in \(total.category.name) only. Open one for its whole day."
+            )
                 .font(DashFont.caption)
                 .foregroundStyle(Dash.textTertiary)
                 .lineLimit(2)
@@ -602,6 +683,9 @@ private struct CategoryItemRow: View {
     let share: Double
     /// A browser row that holds only its time away from a known website.
     let isOutsideSites: Bool
+    let scope: ScreenTimeReport.Scope
+    /// Shown day by day on the week chart.
+    let isSelected: Bool
     let action: () -> Void
     @State private var hovering = false
 
@@ -625,22 +709,18 @@ private struct CategoryItemRow: View {
                 Spacer(minLength: 8)
                 Text(DashFormat.duration(item.seconds))
                     .font(DashFont.body.monospacedDigit())
-                    .foregroundStyle(Dash.textSecondary)
+                    .foregroundStyle(isSelected ? Dash.textPrimary : Dash.textSecondary)
                 Text(DashFormat.percent(share))
                     .font(DashFont.caption.monospacedDigit())
                     .foregroundStyle(Dash.textTertiary)
                     .frame(width: 34, alignment: .trailing)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(Dash.textTertiary)
-                    .opacity(hovering ? 1 : 0.45)
-                    .accessibilityHidden(true)
+                RowDisclosure(scope: scope, isSelected: isSelected, hovering: hovering)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(hovering ? Color.white.opacity(0.04) : .clear)
+                    .fill(isSelected ? Color.white.opacity(0.08) : (hovering ? Color.white.opacity(0.04) : .clear))
             )
             .contentShape(Rectangle())
         }
@@ -649,16 +729,28 @@ private struct CategoryItemRow: View {
         .help(helpText)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isOutsideSites ? "\(item.name), outside websites" : item.name)
-        .accessibilityValue("\(DashFormat.spoken(item.seconds)) in \(category.name), \(DashFormat.percent(share)) of the category")
-        .accessibilityHint("Shows each visit on this day, in every category")
-        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(
+            "\(DashFormat.spoken(item.seconds)) in \(category.name)\(scope == .week ? " this week" : ""), "
+                + "\(DashFormat.percent(share)) of the category"
+        )
+        .accessibilityHint(
+            scope == .week
+                ? (isSelected ? "Stops showing it on the week chart" : "Shows its time in \(category.name) on each day of the week")
+                : "Shows each visit on this day, in every category"
+        )
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
     private var helpText: String {
-        let scope = "\(DashFormat.duration(item.seconds)) in \(category.name)."
-        if item.id.isWebsite { return "\(scope) See each page and visit on \(item.name) today." }
-        if isOutsideSites { return "\(scope) See \(item.name) time that wasn't on a website today." }
-        return "\(scope) See each \(item.name) window and visit today."
+        let time = "\(DashFormat.duration(item.seconds)) in \(category.name)"
+        if scope == .week {
+            return isSelected
+                ? "\(time) this week. Click to show the whole category again."
+                : "\(time) this week. Show its time on each day."
+        }
+        if item.id.isWebsite { return "\(time). See each page and visit on \(item.name) today." }
+        if isOutsideSites { return "\(time). See \(item.name) time that wasn't on a website today." }
+        return "\(time). See each \(item.name) window and visit today."
     }
 }
 
@@ -673,6 +765,9 @@ private struct ReportUsageRow: View {
     let isOutsideSites: Bool
     /// Its slice, or the Other slice it shares, is under the pointer in the donut.
     let isChartHovered: Bool
+    let scope: ScreenTimeReport.Scope
+    /// Shown day by day on the week chart.
+    let isSelected: Bool
     let action: () -> Void
     @State private var hovering = false
 
@@ -696,16 +791,12 @@ private struct ReportUsageRow: View {
                     }
                     Spacer(minLength: 8)
                     Text(DashFormat.duration(item.seconds))
-                        .font(DashFont.body.monospacedDigit())
+                        .font(isSelected ? DashFont.bodyStrong.monospacedDigit() : DashFont.body.monospacedDigit())
                     Text(DashFormat.percent(share))
                         .font(DashFont.caption.monospacedDigit())
                         .foregroundStyle(Dash.textTertiary)
                         .frame(width: 34, alignment: .trailing)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Dash.textTertiary)
-                        .opacity(hovering ? 1 : 0.45)
-                        .accessibilityHidden(true)
+                    RowDisclosure(scope: scope, isSelected: isSelected, hovering: hovering)
                 }
                 // Scaled to the top row so the ranking reads at a glance.
                 ReportMeter(fraction: item.seconds / max(1, maxSeconds), color: keyColor)
@@ -715,7 +806,7 @@ private struct ReportUsageRow: View {
             .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(hovering ? Color.white.opacity(0.04) : .clear)
+                    .fill(isSelected ? Color.white.opacity(0.07) : (hovering ? Color.white.opacity(0.04) : .clear))
             )
             .modifier(ChartHoverHighlight(isActive: isChartHovered, color: keyColor))
             .contentShape(Rectangle())
@@ -725,15 +816,53 @@ private struct ReportUsageRow: View {
         .help(helpText)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isOutsideSites ? "\(item.name), outside websites" : item.name)
-        .accessibilityValue("\(DashFormat.spoken(item.seconds)), \(DashFormat.percent(share)), \(item.category.name)")
-        .accessibilityHint("Shows each visit on this day")
-        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(
+            "\(DashFormat.spoken(item.seconds))\(scope == .week ? " this week" : ""), "
+                + "\(DashFormat.percent(share)), \(item.category.name)"
+        )
+        .accessibilityHint(
+            scope == .week
+                ? (isSelected ? "Stops showing it on the week chart" : "Shows its time on each day of the week")
+                : "Shows each visit on this day"
+        )
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
     private var helpText: String {
+        if scope == .week {
+            return isSelected
+                ? "Click to show all screen time on the week chart again"
+                : "Show \(item.name)'s time on each day of the week"
+        }
         if item.id.isWebsite { return "See each page and visit on \(item.name)" }
         if isOutsideSites { return "See \(item.name) time that wasn't on a website" }
         return "See each \(item.name) window and visit"
+    }
+}
+
+/// The trailing affordance of a ranked row. A day's row opens its visits, so it points on. A
+/// week's row shows its days on the chart beside it: a dot marks the one shown.
+private struct RowDisclosure: View {
+    let scope: ScreenTimeReport.Scope
+    let isSelected: Bool
+    let hovering: Bool
+
+    var body: some View {
+        Group {
+            if scope == .week {
+                Image(systemName: isSelected ? "chart.bar.fill" : "chart.bar")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(isSelected ? Dash.textPrimary : Dash.textTertiary)
+                    .opacity(isSelected || hovering ? 1 : 0.45)
+            } else {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Dash.textTertiary)
+                    .opacity(hovering ? 1 : 0.45)
+            }
+        }
+        .frame(width: 10)
+        .accessibilityHidden(true)
     }
 }
 

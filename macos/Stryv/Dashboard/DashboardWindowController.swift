@@ -29,11 +29,32 @@ enum DashboardPage: String, CaseIterable, Identifiable {
     }
 }
 
+/// Whether the calendar shows one day or the week around it.
+enum CalendarScope: String, CaseIterable, Identifiable {
+    case day
+    case week
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .day: "Day"
+        case .week: "Week"
+        }
+    }
+}
+
 /// What the dashboard shows. Lives with the window controller so the menu bar can steer it.
 @MainActor
 final class DashboardNavigation: ObservableObject {
     @Published var page: DashboardPage = .today
+    /// The day shown, and in week scope, a day in the week shown.
     @Published var date = Calendar.current.startOfDay(for: Date())
+    @Published var calendarScope: CalendarScope = .day
+    /// The category the week chart shows on its own, open in the week's report.
+    @Published var weekCategoryID: String?
+    /// The app or website the week chart shows on its own. Within `weekCategoryID` when set.
+    @Published var weekItemID: ActivityUsageID?
     @Published var isComposingIntent = false
     /// The app or website opened from the day's report, shown in place of the timeline.
     @Published var usageDetail: ActivityUsageID?
@@ -142,26 +163,101 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     /// its busiest browser as <path>-app.png, <path>-website.png and <path>-browser.png. Uses whatever data the
     /// tracker has (fixtures in demo mode). With STRYV_DASHBOARD_SNAPSHOT_SET=corrections it
     /// instead captures "Change category": its entry points and each scope of the sheet, as
-    /// <path>-change-*.png, with the sheet drawn over the window.
+    /// <path>-change-*.png, with the sheet drawn over the window. The default set also covers
+    /// the week (see `weekShots`); STRYV_DASHBOARD_SNAPSHOT_SET=week captures only those.
     func saveSnapshots(to path: String, completion: @escaping () -> Void = {}) {
         let base = URL(fileURLWithPath: path).deletingPathExtension().path
         let set = ProcessInfo.processInfo.environment["STRYV_DASHBOARD_SNAPSHOT_SET"]
         Task { @MainActor [weak self] in
             guard let self else { return completion() }
             let day = try? await self.tracking.day(for: self.navigation.date)
-            let shots = set == "corrections" ? self.correctionShots(day) : self.pageShots(day)
+            let week = try? await self.tracking.week(containing: self.navigation.date)
+            let shots: [Shot]
+            switch set {
+            case "corrections": shots = self.correctionShots(day)
+            case "week": shots = self.weekShots(week)
+            default: shots = self.pageShots(day, week: week)
+            }
             self.capture(shots, index: 0, base: base, completion: completion)
         }
     }
 
-    private func pageShots(_ day: ActivityDay?) -> [Shot] {
+    /// The week in each mode: <path>-week.png (categories), -week-apps.png, -week-category.png
+    /// (its top category open, the chart showing it alone), -week-category-item.png (an app or
+    /// site inside it), -week-item.png (the top app or site across the week), -week-previous.png,
+    /// then -week-item-day.png: that app or site opened on its busiest day, as a day.
+    private func weekShots(_ week: ActivityWeek?) -> [Shot] {
         let navigation = self.navigation
+        let today = Calendar.current.startOfDay(for: Date())
+        func shot(
+            _ name: String, mode: DailyReportMode = .categories, category: String? = nil,
+            item: ActivityUsageID? = nil, date: Date = today
+        ) -> Shot {
+            Shot(name: name) {
+                navigation.page = .today
+                navigation.usageDetail = nil
+                navigation.selectedBlockID = nil
+                navigation.calendarScope = .week
+                navigation.date = date
+                navigation.reportMode = mode
+                navigation.weekCategoryID = category
+                navigation.weekItemID = item
+            }
+        }
+        var shots = [shot("week"), shot("week-apps", mode: .appsAndSites)]
+        guard let week else { return shots }
+        if let top = week.usage.activeTotals.first?.category.id {
+            shots.append(shot("week-category", category: top))
+            if let inside = week.usage.topItems(in: top, limit: 1).first {
+                shots.append(shot("week-category-item", category: top, item: inside.id))
+            }
+        }
+        let item = week.usage.combined.first
+        if let item {
+            shots.append(shot("week-item", mode: .appsAndSites, item: item.id))
+        }
+        if let previous = Calendar.current.date(byAdding: .weekOfYear, value: -1, to: today) {
+            shots.append(shot("week-previous", date: previous))
+        }
+        if let item {
+            // The day with the most of it, opened as the week's day drill-down does.
+            let busiest = week.days.max { left, right in
+                Self.seconds(of: item, on: left.date) < Self.seconds(of: item, on: right.date)
+            }
+            if let busiest {
+                shots.append(Shot(name: "week-item-day") {
+                    navigation.calendarScope = .day
+                    navigation.weekItemID = nil
+                    navigation.date = busiest.date
+                    DispatchQueue.main.async { navigation.usageDetail = item.id }
+                })
+            }
+        }
+        return shots
+    }
+
+    private static func seconds(of item: ActivityUsage, on date: Date) -> TimeInterval {
+        guard let day = Calendar.current.dateInterval(of: .day, for: date) else { return 0 }
+        return item.sessions.reduce(0) { total, session in
+            let start = max(session.startedAt, day.start)
+            let end = min(session.endedAt, day.end)
+            return end > start ? total + end.timeIntervalSince(start) : total
+        }
+    }
+
+    private func pageShots(_ day: ActivityDay?, week: ActivityWeek?) -> [Shot] {
+        let navigation = self.navigation
+        let today = Calendar.current.startOfDay(for: Date())
         func page(
             _ name: String, _ page: DashboardPage, _ detail: ActivityUsageID? = nil,
             mode: DailyReportMode = .categories, block: String? = nil
         ) -> Shot {
             Shot(name: name) {
                 navigation.page = page
+                navigation.calendarScope = .day
+                navigation.date = today
+                navigation.weekCategoryID = nil
+                navigation.weekItemID = nil
                 navigation.usageDetail = detail
                 navigation.reportMode = mode
                 navigation.selectedBlockID = block
@@ -172,6 +268,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             let longest = DayLayout(day: day).blocks.max { $0.trackedSeconds < $1.trackedSeconds }
             if let longest { shots.append(page("today-block", .today, block: longest.id)) }
         }
+        shots += weekShots(week)
         shots += [page("uncategorized", .uncategorized), page("categories", .categories), page("rules", .rules)]
         if let day {
             let usage = ActivityUsageDay(sessions: day.sessions)
@@ -255,6 +352,10 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     private func capture(_ shots: [Shot], index: Int, base: String, completion: @escaping () -> Void) {
         guard index < shots.count else {
             navigation.page = .today
+            navigation.calendarScope = .day
+            navigation.date = Calendar.current.startOfDay(for: Date())
+            navigation.weekCategoryID = nil
+            navigation.weekItemID = nil
             navigation.usageDetail = nil
             navigation.categoryChange = nil
             navigation.selectedBlockID = nil

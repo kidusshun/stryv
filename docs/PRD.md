@@ -276,6 +276,11 @@ Acceptance Criteria:
 
 #### P2. Weekly Report
 
+The first version adds a Week view to the calendar with daily screen-time bars, the week's
+total and daily average, and rankings by category or by app and website. It uses the Mac's
+calendar week. The current week's average includes the days through today. Breaks stay in
+the daily timeline and are excluded from screen time.
+
 Requirements:
 - Show trends across the last 7 days.
 - Include daily active time, focus time, distraction time, and start/end times.

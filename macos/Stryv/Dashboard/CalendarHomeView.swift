@@ -1,8 +1,8 @@
 import SwiftUI
 import StryvCore
 
-/// Home: one day at a time. A header with day navigation, the day's timeline, and its
-/// screen-time report beside it.
+/// Home: one day or one week at a time. A header with Day/Week and date navigation, then the
+/// day's timeline or the week's chart, with the same screen-time report beside either.
 struct CalendarHomeView: View {
     @EnvironmentObject private var tracking: TrackingModel
     @EnvironmentObject private var navigation: DashboardNavigation
@@ -11,10 +11,14 @@ struct CalendarHomeView: View {
     @State private var loadedDate: Date?
     @State private var loadError: String?
     @State private var focusedCategoryID: String?
+    /// A category to highlight once a day opened from the week has loaded.
+    @State private var carriedCategoryID: String?
     @State private var ruleDraft: RuleDraft?
+    @State private var week: ActivityWeek?
 
     private struct LoadKey: Equatable {
         let date: Date
+        let scope: CalendarScope
         let revision: Int
     }
 
@@ -31,7 +35,9 @@ struct CalendarHomeView: View {
                     .padding(.bottom, 14)
             }
 
-            if navigation.usageDetail != nil {
+            if navigation.calendarScope == .week {
+                weekReport
+            } else if navigation.usageDetail != nil {
                 UsageBrowser(
                     layout: layout, date: navigation.date, selection: $navigation.usageDetail,
                     makeRule: { ruleDraft = $0 }, changeCategory: changeCategory
@@ -42,8 +48,11 @@ struct CalendarHomeView: View {
                 report
             }
         }
-        .task(id: LoadKey(date: navigation.date, revision: tracking.revision)) {
-            await load()
+        .task(id: LoadKey(date: navigation.date, scope: navigation.calendarScope, revision: tracking.revision)) {
+            switch navigation.calendarScope {
+            case .day: await load()
+            case .week: await loadWeek()
+            }
         }
         .sheet(item: $ruleDraft) { draft in
             RuleEditorView(draft: draft)
@@ -91,7 +100,7 @@ struct CalendarHomeView: View {
                             .id(block.id)
                         } else {
                             DailyReportPanel(
-                                layout: layout, isToday: isToday, status: tracking.status,
+                                report: layout?.report, isCurrent: isToday, status: tracking.status,
                                 mode: $navigation.reportMode, focusedCategoryID: $focusedCategoryID,
                                 open: openUsage,
                                 scrollTo: { id in withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: nil) } },
@@ -123,16 +132,49 @@ struct CalendarHomeView: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(DashFormat.dayTitle(navigation.date))
+                Text(title)
                     .font(DashFont.title)
                     .accessibilityAddTraits(.isHeader)
-                Text(DashFormat.daySubtitle(navigation.date))
+                Text(subtitle)
                     .font(DashFont.body)
                     .foregroundStyle(Dash.textSecondary)
             }
             Spacer()
-            DayNavigator(date: $navigation.date)
+            ScopePicker(scope: scopeBinding)
+            DayNavigator(date: $navigation.date, scope: navigation.calendarScope)
         }
+    }
+
+    private var scopeBinding: Binding<CalendarScope> {
+        Binding(
+            get: { navigation.calendarScope },
+            set: { scope in
+                guard scope != navigation.calendarScope else { return }
+                navigation.usageDetail = nil
+                navigation.selectedBlockID = nil
+                loadError = nil
+                navigation.calendarScope = scope
+            }
+        )
+    }
+
+    private var title: String {
+        switch navigation.calendarScope {
+        case .day: DashFormat.dayTitle(navigation.date)
+        case .week: shownWeek.map(DashFormat.weekTitle) ?? ""
+        }
+    }
+
+    private var subtitle: String {
+        switch navigation.calendarScope {
+        case .day: DashFormat.daySubtitle(navigation.date)
+        case .week: shownWeek.map(DashFormat.weekSubtitle) ?? ""
+        }
+    }
+
+    /// The calendar week around the shown date, in the user's calendar.
+    private var shownWeek: DateInterval? {
+        Calendar.current.dateInterval(of: .weekOfYear, for: navigation.date)
     }
 
     // MARK: Loading
@@ -141,10 +183,12 @@ struct CalendarHomeView: View {
         let date = navigation.date
         if loadedDate != date {
             // A different day: clear stale state so nothing from yesterday is shown as today.
+            // A day opened from the week keeps the category the week was showing.
             layout = nil
             navigation.selectedBlockID = nil
-            focusedCategoryID = nil
+            focusedCategoryID = carriedCategoryID
         }
+        carriedCategoryID = nil
         do {
             let day = try await tracking.day(for: date)
             guard !Task.isCancelled else { return }
@@ -163,45 +207,240 @@ struct CalendarHomeView: View {
             if layout == nil { layout = .empty(date) }
         }
     }
+
+    private func loadWeek() async {
+        guard let interval = shownWeek else { return }
+        if week?.interval.start != interval.start {
+            // Another week: don't show last week's bars under this week's title.
+            week = nil
+        }
+        do {
+            let next = try await tracking.week(containing: navigation.date)
+            guard !Task.isCancelled else { return }
+            week = next
+            loadError = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            loadError = "Couldn't load this week. \(error.localizedDescription)"
+            if week == nil { week = ActivityWeek(interval: interval, sessions: [], asOf: Date()) }
+        }
+    }
+
+    // MARK: Week
+
+    /// The week's chart beside the same report the day uses, counted over the whole week.
+    private var weekReport: some View {
+        let shown = week.flatMap { $0.interval.start == shownWeek?.start ? $0 : nil }
+        let focus = shown.flatMap { weekFocus(in: $0) }
+        let isCurrentWeek = shownWeek?.contains(Date()) ?? false
+        return HStack(alignment: .top, spacing: 16) {
+            ScrollView {
+                WeekOverviewPanel(
+                    week: shown,
+                    focus: focus,
+                    focusIsMissing: shown != nil && focus == nil && hasWeekFocus,
+                    clearFocus: clearWeekFocus,
+                    openDay: openDay
+                )
+                .padding(.bottom, 24)
+            }
+            .scrollIndicators(.never)
+            .frame(maxWidth: .infinity)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    DailyReportPanel(
+                        report: shown.map {
+                            ScreenTimeReport(scope: .week, start: $0.interval.start, usage: $0.usage, activeSeconds: $0.activeSeconds)
+                        },
+                        isCurrent: isCurrentWeek, status: tracking.status,
+                        mode: weekReportModeBinding,
+                        focusedCategoryID: weekCategoryBinding,
+                        selectedItemID: navigation.weekItemID,
+                        open: toggleWeekItem,
+                        scrollTo: { id in withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: nil) } },
+                        reviewUncategorized: { navigation.page = .uncategorized }
+                    )
+                    .padding(.bottom, 24)
+                }
+                .scrollIndicators(.never)
+            }
+            .frame(width: 340)
+        }
+        .padding(.horizontal, 28)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background {
+            // Esc goes back from one category, app or website to the whole week.
+            if hasWeekFocus {
+                Button("Show all screen time", action: clearWeekFocus)
+                    .keyboardShortcut(.cancelAction)
+                    .opacity(0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var hasWeekFocus: Bool {
+        navigation.weekCategoryID != nil || navigation.weekItemID != nil
+    }
+
+    private var weekReportModeBinding: Binding<DailyReportMode> {
+        Binding(
+            get: { navigation.reportMode },
+            set: { mode in
+                guard mode != navigation.reportMode else { return }
+                clearWeekFocus()
+                navigation.reportMode = mode
+            }
+        )
+    }
+
+    /// The open category in the week's report. Closing or changing it also lets go of an app
+    /// or website picked inside it.
+    private var weekCategoryBinding: Binding<String?> {
+        Binding(
+            get: { navigation.weekCategoryID },
+            set: { next in
+                guard next != navigation.weekCategoryID else { return }
+                withAnimation(.easeOut(duration: 0.2)) {
+                    navigation.weekCategoryID = next
+                    navigation.weekItemID = nil
+                }
+            }
+        )
+    }
+
+    /// Shows an app or website day by day on the chart, or the whole week again.
+    private func toggleWeekItem(_ id: ActivityUsageID) {
+        withAnimation(.easeOut(duration: 0.2)) {
+            navigation.weekItemID = navigation.weekItemID == id ? nil : id
+        }
+    }
+
+    private func clearWeekFocus() {
+        withAnimation(.easeOut(duration: 0.2)) {
+            navigation.weekCategoryID = nil
+            navigation.weekItemID = nil
+        }
+    }
+
+    /// What the chart shows on its own, as the week's report counts it: an app or website
+    /// within its open category, or across the week; else the open category.
+    private func weekFocus(in week: ActivityWeek) -> WeekChartFocus? {
+        let categoryID = navigation.reportMode == .categories ? navigation.weekCategoryID : nil
+        let category = categoryID.flatMap { id in week.usage.activeTotals.first { $0.category.id == id }?.category }
+        if let itemID = navigation.weekItemID {
+            if let categoryID {
+                let items = week.usage.topItems(in: categoryID, limit: .max)
+                return items.first { $0.id == itemID }.map { .item($0, category: category, color: category?.color ?? $0.category.color) }
+            }
+            // Drawn in the color its row and slice have in Apps & Sites.
+            guard let rank = week.usage.combined.firstIndex(where: { $0.id == itemID }) else { return nil }
+            return .item(week.usage.combined[rank], category: nil, color: DailyReportPanel.keyColor(at: rank))
+        }
+        return category.map { .category($0) }
+    }
+
+    /// Opens a day from the week. With an app or website shown, opens its visits that day; with
+    /// a category shown, highlights it on the day's timeline.
+    private func openDay(_ date: Date) {
+        let day = Calendar.current.startOfDay(for: date)
+        guard day <= Calendar.current.startOfDay(for: Date()) else { return }
+        let shown = week.flatMap { weekFocus(in: $0) }
+        var usageDetail: ActivityUsageID?
+        var categoryID: String?
+        switch shown {
+        case .item(let item, _, _):
+            // Only where it has time that day; otherwise the day opens on its timeline.
+            let end = Calendar.current.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
+            if item.sessions.contains(where: { $0.startedAt < end && $0.endedAt > day }) {
+                usageDetail = item.id
+            }
+        case .category(let category):
+            categoryID = category.id
+        case nil:
+            break
+        }
+        carriedCategoryID = categoryID
+        if loadedDate == day { focusedCategoryID = categoryID }
+        loadError = nil
+        navigation.selectedBlockID = nil
+        navigation.date = day
+        navigation.usageDetail = usageDetail
+        navigation.calendarScope = .day
+    }
+}
+
+/// Day or Week, as a compact native segmented control.
+private struct ScopePicker: View {
+    @Binding var scope: CalendarScope
+
+    var body: some View {
+        Picker("View", selection: $scope) {
+            ForEach(CalendarScope.allCases) { option in
+                Text(option.title).tag(option)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+        .help("Show one day, or the week with each day's screen time")
+        .accessibilityLabel("Calendar view")
+    }
 }
 
 // MARK: - Day navigation
 
+/// Steps a day or a week at a time, never past today, with a way back to today or this week.
 private struct DayNavigator: View {
     @Binding var date: Date
+    let scope: CalendarScope
     @State private var showsPicker = false
 
     private var calendar: Calendar { .current }
-    private var isToday: Bool { calendar.isDateInToday(date) }
+    private var unit: String { scope == .day ? "day" : "week" }
+
+    /// Showing today, or the week that includes it: there is nothing later to go to.
+    private var isCurrent: Bool {
+        switch scope {
+        case .day: calendar.isDateInToday(date)
+        case .week: calendar.dateInterval(of: .weekOfYear, for: date)?.contains(Date()) ?? true
+        }
+    }
 
     var body: some View {
         HStack(spacing: 6) {
             HStack(spacing: 0) {
-                DashIconButton(systemImage: "chevron.left", label: "Previous day", size: 28) { step(-1) }
+                DashIconButton(systemImage: "chevron.left", label: "Previous \(unit)", size: 28) { step(-1) }
                     .keyboardShortcut("[", modifiers: .command)
                 DashHairline(vertical: true).frame(height: 16)
-                DashIconButton(systemImage: "chevron.right", label: "Next day", size: 28) { step(1) }
+                DashIconButton(systemImage: "chevron.right", label: "Next \(unit)", size: 28) { step(1) }
                     .keyboardShortcut("]", modifiers: .command)
-                    .disabled(isToday)
+                    .disabled(isCurrent)
             }
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Dash.field))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Dash.hairline))
 
-            Button("Today") { date = calendar.startOfDay(for: Date()) }
+            Button(scope == .day ? "Today" : "This Week") { date = calendar.startOfDay(for: Date()) }
                 .buttonStyle(DashButtonStyle())
                 .keyboardShortcut("t", modifiers: .command)
-                .disabled(isToday)
+                .disabled(isCurrent)
+                .help(scope == .day ? "Go to today (⌘T)" : "Go to this week (⌘T)")
 
             Button {
                 showsPicker.toggle()
             } label: {
-                Label("Pick a day", systemImage: "calendar")
+                Label(scope == .day ? "Pick a day" : "Pick a week", systemImage: "calendar")
                     .labelStyle(.iconOnly)
                     .font(.system(size: 12, weight: .semibold))
                     .frame(width: 14, height: 15)
             }
             .buttonStyle(DashButtonStyle())
-            .help("Pick a day")
+            .help(scope == .day ? "Pick a day" : "Pick a day in the week to show")
             .popover(isPresented: $showsPicker, arrowEdge: .bottom) {
                 DatePicker(
                     "Day",
@@ -223,10 +462,21 @@ private struct DayNavigator: View {
         }
     }
 
-    private func step(_ days: Int) {
-        guard let next = calendar.date(byAdding: .day, value: days, to: date) else { return }
+    private func step(_ direction: Int) {
+        let today = calendar.startOfDay(for: Date())
+        guard let next = calendar.date(byAdding: scope == .day ? .day : .weekOfYear, value: direction, to: date) else { return }
         let start = calendar.startOfDay(for: next)
-        if start <= calendar.startOfDay(for: Date()) { date = start }
+        switch scope {
+        case .day:
+            if start <= today { date = start }
+        case .week:
+            // Into this week from a later weekday of last week lands on today, not a future day.
+            if start <= today {
+                date = start
+            } else if calendar.dateInterval(of: .weekOfYear, for: start)?.contains(today) == true {
+                date = today
+            }
+        }
     }
 }
 

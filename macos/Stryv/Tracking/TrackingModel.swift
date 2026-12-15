@@ -127,27 +127,42 @@ final class TrackingModel: ObservableObject {
         let calendar = Calendar.current
         guard let interval = calendar.dateInterval(of: .day, for: date) else { throw TrackingError.invalidDate }
         let byID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
-        let records: [ActivityRecord]
-        var ongoingSessionID: String?
-        if reviewMode {
-            records = demoRecords(in: interval)
-        } else {
-            guard let store else { throw TrackingError.unavailable }
-            let now = Date()
-            let current = openSession?.ending(at: now)
-            var stored = try await store.records(in: interval)
-            if let current, !stored.contains(where: { $0.id == current.id }) {
-                stored.append(current)
-                if interval.contains(now), openSession?.id == current.id {
-                    ongoingSessionID = current.id
-                }
-            }
-            records = stored
-        }
+        let (records, ongoingSessionID) = try await activityRecords(in: interval, asOf: Date())
         return ActivityDay(
             date: interval.start, sessions: records.compactMap { $0.session(in: interval, categories: byID) },
             ongoingSessionID: ongoingSessionID
         )
+    }
+
+    func week(containing date: Date) async throws -> ActivityWeek {
+        let calendar = Calendar.current
+        guard let interval = calendar.dateInterval(of: .weekOfYear, for: date) else { throw TrackingError.invalidDate }
+        let byID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+        let now = Date()
+        let (records, _) = try await activityRecords(in: interval, asOf: now)
+        try Task.checkCancellation()
+        // The fixture shows a complete example day regardless of the current time.
+        let asOf = reviewMode
+            ? calendar.dateInterval(of: .day, for: now)?.end.addingTimeInterval(-1) ?? now
+            : now
+        return ActivityWeek(
+            interval: interval, sessions: records.compactMap { $0.session(in: interval, categories: byID) },
+            asOf: asOf, calendar: calendar
+        )
+    }
+
+    private func activityRecords(
+        in interval: DateInterval, asOf now: Date
+    ) async throws -> (records: [ActivityRecord], ongoingSessionID: String?) {
+        if reviewMode { return (demoRecords(in: interval), nil) }
+        guard let store else { throw TrackingError.unavailable }
+        let current = openSession?.ending(at: now)
+        var stored = try await store.records(in: interval)
+        guard let current, current.startedAt < interval.end, current.endedAt > interval.start,
+              !stored.contains(where: { $0.id == current.id }) else { return (stored, nil) }
+        stored.append(current)
+        let isOngoing = interval.contains(now) && openSession?.id == current.id
+        return (stored, isOngoing ? current.id : nil)
     }
 
     func moveVisit(id: String, categoryID: String) async throws {
@@ -434,7 +449,7 @@ final class TrackingModel: ObservableObject {
     private func demoRecords(in interval: DateInterval? = nil) -> [ActivityRecord] {
         let calendar = Calendar.current
         guard let today = calendar.dateInterval(of: .day, for: Date()),
-              let earliest = calendar.date(byAdding: .day, value: -2, to: today.start)
+              let earliest = calendar.date(byAdding: .day, value: -ActivityDemo.lookbackDays, to: today.start)
         else { return [] }
         var start = max(earliest, interval?.start ?? earliest)
         let end = min(today.end, interval?.end ?? today.end)

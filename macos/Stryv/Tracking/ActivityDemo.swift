@@ -2,6 +2,8 @@ import Foundation
 import StryvCore
 
 enum ActivityDemo {
+    static let lookbackDays = 13
+
     private struct Block {
         let start: (Int, Int)
         let minutes: Int
@@ -51,8 +53,9 @@ enum ActivityDemo {
     static func records(for interval: DateInterval, calendar: Calendar) -> [ActivityRecord] {
         let today = calendar.startOfDay(for: Date())
         guard let offset = calendar.dateComponents([.day], from: interval.start, to: today).day,
-              (0...2).contains(offset) else { return [] }
-        let blocks = offset == 0 ? sampleDay[...] : sampleDay.dropFirst(offset * 2).dropLast(offset)
+              (0...lookbackDays).contains(offset) else { return [] }
+        let variation = offset % 7
+        let blocks = sampleDay.dropFirst(variation * 2).dropLast(variation)
         return blocks.enumerated().compactMap { index, block in
             guard let start = calendar.date(
                 bySettingHour: block.start.0, minute: block.start.1, second: 0, of: interval.start
