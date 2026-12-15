@@ -447,7 +447,7 @@ struct DailyReportPanel: View {
             footnote(
                 isWeek
                     ? "Select a category for its top apps and sites and its time on each day. Breaks aren't counted."
-                    : "Select a category for its top apps and sites, highlighted on the timeline. Breaks show on the timeline but aren't counted."
+                    : "Select a category for its top apps and sites, highlighted on the timeline. Breaks aren't counted."
             )
         } else {
             emptyText

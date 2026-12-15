@@ -132,7 +132,7 @@ Requirements:
 
 Acceptance Criteria:
 - Leaving the computer does not inflate app usage totals.
-- Idle blocks are visible in the daily timeline.
+- Idle time is left out of the daily timeline and shows as a gap.
 
 ### Phase 3: Daily Dashboard
 
@@ -279,8 +279,8 @@ Acceptance Criteria:
 
 The first version adds a Week view to the calendar with daily screen-time bars, the week's
 total and daily average, and rankings by category or by app and website. It uses the Mac's
-calendar week. The current week's average includes the days through today. Breaks stay in
-the daily timeline and are excluded from screen time.
+calendar week. The current week's average includes the days through today. Breaks are
+left out of the daily timeline and screen time.
 
 Requirements:
 - Show trends across the last 7 days.

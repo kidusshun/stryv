@@ -67,8 +67,8 @@ public struct ActivityTimelineBlock: Identifiable, Sendable {
 /// 3. Finished blocks shorter than `preferredBlockSpan` join the closest finished neighbor
 ///    within `clusterGap`, including a longer run. Ongoing and isolated blocks can stay short.
 ///
-/// Blocks never overlap in time. Each session is in exactly one block, so the blocks'
-/// `trackedSeconds` add up to the day's recorded time.
+/// Breaks are left out, so time away shows as a gap. Blocks never overlap in time. Every other
+/// session is in exactly one block, so the blocks' `trackedSeconds` add up to the day's active time.
 public enum ActivityTimeline {
     public static let mergeGap: TimeInterval = 120
     public static let fragmentThreshold: TimeInterval = 10 * 60
@@ -151,7 +151,7 @@ public enum ActivityTimeline {
         for sessions: [ActivitySession], dayStart: Date, dayEnd: Date, ongoingSessionID: String?
     ) -> [Run] {
         let ordered = sessions
-            .filter { $0.endedAt > $0.startedAt }
+            .filter { !$0.isBreak && $0.endedAt > $0.startedAt }
             .sorted { left, right in
                 left.startedAt == right.startedAt ? left.id < right.id : left.startedAt < right.startedAt
             }

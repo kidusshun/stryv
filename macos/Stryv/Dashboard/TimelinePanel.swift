@@ -122,7 +122,7 @@ struct TimelinePanel: View {
     }
 
     private var emptyMessage: String {
-        guard isToday else { return "Stryv wasn't recording, or the Mac was asleep." }
+        guard isToday else { return "Stryv wasn't recording, or you were away from the Mac." }
         switch status {
         case .paused: return "Tracking is paused. Resume it from the sidebar."
         case .unavailable: return "Tracking isn't available right now."

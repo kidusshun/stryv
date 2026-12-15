@@ -85,7 +85,7 @@ struct ActivityUsageTests {
         #expect(usage.activeTotals.allSatisfy { $0.id != ActivityDefaults.breakID })
         #expect(day.totals.first { $0.id == ActivityDefaults.breakID }?.seconds == 200)
         let blocks = ActivityTimeline.blocks(for: day.sessions, dayStart: start, dayEnd: start.addingTimeInterval(86_400))
-        #expect(blocks.flatMap(\.sessions).contains { $0.id == "idle" && $0.isBreak })
+        #expect(blocks.flatMap(\.sessions).map(\.id) == ["video", "new-tab", "video-again", "editor"])
         #expect(ActivityUsageDay(sessions: [sessions[4]]).combined.isEmpty)
         #expect(ActivityUsageDay(sessions: [sessions[4]]).activeTotals.isEmpty)
     }
