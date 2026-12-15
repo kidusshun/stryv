@@ -519,14 +519,31 @@ final class TrackingModel: ObservableObject {
         switch state {
         case .active:
             foreground.start()
-        case .idle:
+        case .idle(let since):
             let isBrowserExcluded = foreground.isBrowserExcluded
             foreground.stop()
-            transition(to: isBrowserExcluded ? nil : .idle, at: Date())
+            discardActivity(after: since)
+            transition(to: isBrowserExcluded ? nil : .idle, at: since)
         case .suspended:
             foreground.stop()
             transition(to: nil, at: Date())
         }
+    }
+
+    /// Window titles and pages can change on their own after the user leaves, so visits from
+    /// that time may already be saved.
+    private func discardActivity(after date: Date) {
+        if let session = openSession, session.startedAt >= date { openSession = nil }
+        guard let store, !writeFailed else { return }
+        store.discardActivity(from: date, to: Date()) { [weak self] error in
+            Task { @MainActor in
+                guard let self, self.store === store else { return }
+                self.logger.error("Couldn’t trim idle activity: \(String(reflecting: error), privacy: .private)")
+                self.writeFailed = true
+                self.refreshPermission()
+            }
+        }
+        revision &+= 1
     }
 
     private func transition(to identity: ActivityIdentity?, at date: Date) {
