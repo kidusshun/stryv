@@ -39,58 +39,88 @@ public struct ActivityUsageEntry: Identifiable, Sendable {
     public let sessions: [ActivitySession]
 }
 
-/// Two ways to inspect the same sessions. A website session also appears under its browser.
+/// App and website detail alongside a breakdown that counts each active session once.
 public struct ActivityUsageDay: Sendable {
     public let apps: [ActivityUsage]
     public let websites: [ActivityUsage]
+    /// Time with a known domain belongs to that website. Other time belongs to the app.
+    public let combined: [ActivityUsage]
+    public let activeTotals: [ActivityCategoryTotal]
 
     public init(sessions: [ActivitySession]) {
+        let activeSessions = sessions.filter { !$0.isBreak && $0.endedAt > $0.startedAt }
         var appSessions: [ActivityUsageID: [ActivitySession]] = [:]
+        var appOnlySessions: [ActivityUsageID: [ActivitySession]] = [:]
         var websiteSessions: [ActivityUsageID: [ActivitySession]] = [:]
 
-        for session in sessions where !session.isBreak && session.endedAt > session.startedAt {
+        for session in activeSessions {
             let bundleID = session.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
             let appID: ActivityUsageID = bundleID.isEmpty ? .appName(session.appName) : .appBundle(bundleID.lowercased())
             appSessions[appID, default: []].append(session)
             if let website = session.domain.flatMap(DomainRules.normalize) {
                 websiteSessions[.website(website), default: []].append(session)
+            } else {
+                appOnlySessions[appID, default: []].append(session)
             }
         }
 
         apps = Self.ranked(appSessions)
         websites = Self.ranked(websiteSessions)
+        let appOnly = apps.compactMap { app -> ActivityUsage? in
+            guard let sessions = appOnlySessions[app.id] else { return nil }
+            return sessions.count == app.sessions.count ? app : Self.usage(for: app.id, sessions: sessions)
+        }
+        combined = Self.ranked(appOnly + websites)
+        activeTotals = ActivityCategoryTotal.ranked(in: activeSessions)
     }
 
     public func item(for id: ActivityUsageID) -> ActivityUsage? {
         (id.isWebsite ? websites : apps).first { $0.id == id }
     }
 
+    /// The most-used apps and sites in one category, measured by time spent in that category.
+    public func topItems(in categoryID: String, limit: Int = 5) -> [ActivityUsage] {
+        guard limit > 0 else { return [] }
+        let items = combined.compactMap { item -> ActivityUsage? in
+            let sessions = item.sessions.filter { $0.category.id == categoryID }
+            guard !sessions.isEmpty else { return nil }
+            return sessions.count == item.sessions.count ? item : Self.usage(for: item.id, sessions: sessions)
+        }
+        return Array(Self.ranked(items).prefix(limit))
+    }
+
     private static func ranked(_ groups: [ActivityUsageID: [ActivitySession]]) -> [ActivityUsage] {
-        groups.compactMap { id, sessions in
-            let ordered = sessions.sorted { left, right in
-                left.startedAt == right.startedAt ? left.id < right.id : left.startedAt < right.startedAt
-            }
-            let totals = ActivityCategoryTotal.ranked(in: ordered)
-            guard let first = ordered.first, let latest = ordered.last,
-                  let lastUsed = ordered.lazy.map(\.endedAt).max(),
-                  let primaryCategory = totals.first?.category else { return nil }
-            let name: String
-            if case .website(let domain) = id {
-                name = domain
-            } else {
-                name = latest.appName
-            }
-            return ActivityUsage(
-                id: id, name: name, seconds: totals.reduce(0) { $0 + $1.seconds },
-                firstUsed: first.startedAt, lastUsed: lastUsed, category: primaryCategory,
-                sessions: ordered, entries: rankedEntries(in: ordered)
-            )
-        }.sorted { left, right in
+        ranked(groups.compactMap { usage(for: $0.key, sessions: $0.value) })
+    }
+
+    private static func ranked(_ items: [ActivityUsage]) -> [ActivityUsage] {
+        items.sorted { left, right in
             if left.seconds != right.seconds { return left.seconds > right.seconds }
             let nameOrder = left.name.localizedStandardCompare(right.name)
             if nameOrder != .orderedSame { return nameOrder == .orderedAscending }
             return left.sessions[0].id < right.sessions[0].id
         }
+    }
+
+    private static func usage(for id: ActivityUsageID, sessions: [ActivitySession]) -> ActivityUsage? {
+        let ordered = sessions.sorted { left, right in
+            left.startedAt == right.startedAt ? left.id < right.id : left.startedAt < right.startedAt
+        }
+        let totals = ActivityCategoryTotal.ranked(in: ordered)
+        guard let first = ordered.first, let latest = ordered.last,
+              let lastUsed = ordered.lazy.map(\.endedAt).max(),
+              let primaryCategory = totals.first?.category else { return nil }
+        let name: String
+        if case .website(let domain) = id {
+            name = domain
+        } else {
+            name = latest.appName
+        }
+        return ActivityUsage(
+            id: id, name: name, seconds: totals.reduce(0) { $0 + $1.seconds },
+            firstUsed: first.startedAt, lastUsed: lastUsed, category: primaryCategory,
+            sessions: ordered, entries: rankedEntries(in: ordered)
+        )
     }
 
     private static func rankedEntries(in sessions: [ActivitySession]) -> [ActivityUsageEntry] {

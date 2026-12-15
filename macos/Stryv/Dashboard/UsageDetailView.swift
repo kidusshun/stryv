@@ -29,6 +29,8 @@ struct UsageRow: View {
     let maxSeconds: TimeInterval
     var isSelected = false
     var showsChevron = true
+    /// A second line under the name, such as "Outside websites" for a browser.
+    var caption: String?
     let action: () -> Void
     @State private var hovering = false
 
@@ -37,10 +39,18 @@ struct UsageRow: View {
             VStack(spacing: 5) {
                 HStack(spacing: 8) {
                     UsageTile(item: item)
-                    Text(item.name)
-                        .font(isSelected ? DashFont.bodyStrong : DashFont.body)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.name)
+                            .font(isSelected ? DashFont.bodyStrong : DashFont.body)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if let caption {
+                            Text(caption)
+                                .font(DashFont.caption)
+                                .foregroundStyle(Dash.textTertiary)
+                                .lineLimit(1)
+                        }
+                    }
                     Spacer(minLength: 8)
                     Text(DashFormat.duration(item.seconds))
                         .font(DashFont.body.monospacedDigit())
@@ -74,60 +84,17 @@ struct UsageRow: View {
         .onHover { hovering = $0 }
         .help(item.id.isWebsite ? "See each page and visit on \(item.name)" : "See each \(item.name) window and visit")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(item.name)
+        .accessibilityLabel(caption.map { "\(item.name), \($0)" } ?? item.name)
         .accessibilityValue("\(DashFormat.spoken(item.seconds)), \(item.category.name)")
         .accessibilityHint("Shows each visit on this day")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
 
-/// The day report's "Top apps" or "Top websites" list. Rows open their detail.
-struct UsageReportList: View {
-    let title: String
-    let systemImage: String
-    let items: [ActivityUsage]?
-    let emptyText: String
-    var footnote: String?
-    let open: (ActivityUsageID) -> Void
-
-    @State private var showsAll = false
-    private static let limit = 6
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PanelHeader(title: title, systemImage: systemImage) {
-                if let items, items.count > Self.limit {
-                    Button(showsAll ? "Show less" : "Show all \(items.count)") { showsAll.toggle() }
-                        .buttonStyle(DashButtonStyle(kind: .quiet, compact: true))
-                }
-            }
-            if let items, !items.isEmpty {
-                let maxSeconds = items.first?.seconds ?? 1
-                VStack(spacing: 2) {
-                    ForEach(showsAll ? items[...] : items.prefix(Self.limit)) { item in
-                        UsageRow(item: item, maxSeconds: maxSeconds) { open(item.id) }
-                    }
-                }
-                .padding(.horizontal, -8)
-                if let footnote {
-                    Text(footnote)
-                        .font(DashFont.caption)
-                        .foregroundStyle(Dash.textTertiary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else {
-                Text(items == nil ? "Loading…" : emptyText)
-                    .font(DashFont.body)
-                    .foregroundStyle(Dash.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-}
-
 // MARK: - Browser: the day's apps and websites beside one item's sessions
 
 /// Shown in place of the timeline when an app or website is opened from the day report.
+/// Lists the same ranking as the report's Apps & Sites, so a row's time matches its detail.
 struct UsageBrowser: View {
     let layout: DayLayout?
     let date: Date
@@ -137,10 +104,26 @@ struct UsageBrowser: View {
 
     /// The last item shown, so a day without it can still say what's missing.
     @State private var lastShown: ActivityUsage?
+    /// For a browser, show all of its time, websites included, instead of only the rest.
+    @State private var includesSites = false
+
+    /// The selection as the report counts it. A browser keeps only its time away from websites.
+    private var reportItem: ActivityUsage? {
+        guard let selection, let usage = layout?.usage else { return nil }
+        return usage.combined.first { $0.id == selection } ?? usage.item(for: selection)
+    }
+
+    /// A browser's time away from websites beside all of its time, when the two differ.
+    private var browserSplit: UsageBrowserSplit? {
+        guard let reportItem, !reportItem.id.isWebsite,
+              let whole = layout?.usage.item(for: reportItem.id),
+              whole.sessions.count > reportItem.sessions.count else { return nil }
+        return UsageBrowserSplit(outsideSites: reportItem, whole: whole)
+    }
 
     private var item: ActivityUsage? {
-        guard let selection else { return nil }
-        return layout?.usage.item(for: selection)
+        if includesSites, let browserSplit { return browserSplit.whole }
+        return reportItem
     }
 
     var body: some View {
@@ -161,8 +144,11 @@ struct UsageBrowser: View {
                 .padding(.leading, -8)
 
                 if let layout, let item {
-                    UsageDetail(item: item, layout: layout, date: date, makeRule: makeRule, changeCategory: changeCategory)
-                        .id(item.id)
+                    UsageDetail(
+                        item: item, layout: layout, date: date, split: browserSplit, includesSites: $includesSites,
+                        makeRule: makeRule, changeCategory: changeCategory
+                    )
+                    .id(item.id)
                 } else {
                     missing
                 }
@@ -171,6 +157,8 @@ struct UsageBrowser: View {
         }
         .onAppear { if let item { lastShown = item } }
         .onChange(of: item?.id) { _, _ in if let item { lastShown = item } }
+        // Each app opens on the time the report gave it.
+        .onChange(of: selection) { _, _ in includesSites = false }
     }
 
     private var missing: some View {
@@ -199,14 +187,14 @@ struct UsageBrowser: View {
     }
 }
 
-/// Every app and website of the day, grouped, with the open one selected. ↑ and ↓ move.
+/// Every app and website of the day, ranked as in the report, with the open one selected.
+/// ↑ and ↓ move.
 private struct UsageListPanel: View {
     let layout: DayLayout?
     @Binding var selection: ActivityUsageID?
 
     private var ordered: [ActivityUsage] {
-        guard let usage = layout?.usage else { return [] }
-        return usage.apps + usage.websites
+        layout?.usage.combined ?? []
     }
 
     var body: some View {
@@ -216,9 +204,8 @@ private struct UsageListPanel: View {
                     VStack(alignment: .leading, spacing: 2) {
                         if let layout {
                             summary(layout)
-                            group("Apps", items: layout.usage.apps)
-                            group("Websites", items: layout.usage.websites)
-                            if layout.usage.apps.isEmpty && layout.usage.websites.isEmpty {
+                            rows(layout)
+                            if layout.usage.combined.isEmpty {
                                 Text("Nothing tracked on this day.")
                                     .font(DashFont.body)
                                     .foregroundStyle(Dash.textSecondary)
@@ -260,8 +247,8 @@ private struct UsageListPanel: View {
     }
 
     private func summary(_ layout: DayLayout) -> some View {
-        let count = layout.usage.apps.count + layout.usage.websites.count
-        return Text("\(DashFormat.duration(layout.trackedSeconds)) tracked · \(count) \(count == 1 ? "app or website" : "apps and websites")")
+        let count = layout.usage.combined.count
+        return Text("\(DashFormat.duration(layout.activeSeconds)) screen time · \(count) \(count == 1 ? "app or website" : "apps and websites")")
             .font(DashFont.caption)
             .foregroundStyle(Dash.textTertiary)
             .padding(.horizontal, 8)
@@ -270,9 +257,10 @@ private struct UsageListPanel: View {
     }
 
     @ViewBuilder
-    private func group(_ title: String, items: [ActivityUsage]) -> some View {
+    private func rows(_ layout: DayLayout) -> some View {
+        let items = layout.usage.combined
         if !items.isEmpty {
-            Text(title)
+            Text("Apps & Sites")
                 .font(DashFont.captionStrong)
                 .foregroundStyle(Dash.textSecondary)
                 .padding(.horizontal, 8)
@@ -281,12 +269,20 @@ private struct UsageListPanel: View {
                 .accessibilityAddTraits(.isHeader)
             let maxSeconds = items.first?.seconds ?? 1
             ForEach(items) { item in
-                UsageRow(item: item, maxSeconds: maxSeconds, isSelected: selection == item.id, showsChevron: false) {
+                UsageRow(
+                    item: item, maxSeconds: maxSeconds, isSelected: selection == item.id, showsChevron: false,
+                    caption: isOutsideSites(item, in: layout) ? "Outside websites" : nil
+                ) {
                     selection = item.id
                 }
                 .id(item.id)
             }
         }
+    }
+
+    private func isOutsideSites(_ item: ActivityUsage, in layout: DayLayout) -> Bool {
+        guard !item.id.isWebsite, let whole = layout.usage.item(for: item.id) else { return false }
+        return whole.sessions.count > item.sessions.count
     }
 
     private func step(_ offset: Int) {
@@ -303,10 +299,19 @@ private struct UsageListPanel: View {
 
 // MARK: - Detail
 
+/// A browser's time away from websites, and all of its time.
+struct UsageBrowserSplit {
+    let outsideSites: ActivityUsage
+    let whole: ActivityUsage
+}
+
 private struct UsageDetail: View {
     let item: ActivityUsage
     let layout: DayLayout
     let date: Date
+    /// Set for a browser whose report row leaves out its websites.
+    let split: UsageBrowserSplit?
+    @Binding var includesSites: Bool
     let makeRule: (RuleDraft) -> Void
     let changeCategory: (CategoryChangeRequest) -> Void
     @Environment(\.revealsRowActions) private var revealsRowActions
@@ -336,6 +341,7 @@ private struct UsageDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header
+                if let split { scopePicker(split) }
                 stats
                 sessionsPanel
             }
@@ -384,6 +390,9 @@ private struct UsageDetail: View {
     }
 
     private var kindText: String {
+        if split != nil {
+            return includesSites ? "Browser · websites included" : "Browser · outside websites"
+        }
         if item.id.isWebsite {
             let browsers = Self.unique(item.sessions.map(\.appName))
             return browsers.isEmpty ? "Website" : "Website in \(browsers.formatted(.list(type: .and)))"
@@ -393,16 +402,63 @@ private struct UsageDetail: View {
         return "App"
     }
 
+    /// For a browser: the time the report counts for it, or all of it with its websites.
+    private func scopePicker(_ split: UsageBrowserSplit) -> some View {
+        HStack(spacing: 2) {
+            scopeOption(
+                "Outside websites", seconds: split.outsideSites.seconds, isSelected: !includesSites,
+                help: "Time in \(split.whole.name) that wasn't on a website, as counted in the daily report"
+            ) { includesSites = false }
+            scopeOption(
+                "All of \(split.whole.name)", seconds: split.whole.seconds, isSelected: includesSites,
+                help: "All time in \(split.whole.name), websites included. Websites also count on their own rows."
+            ) { includesSites = true }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Dash.field))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Dash.hairline))
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Browser time")
+    }
+
+    private func scopeOption(
+        _ title: String, seconds: TimeInterval, isSelected: Bool, help: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .lineLimit(1)
+                Text(DashFormat.duration(seconds))
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? Dash.textSecondary : Dash.textTertiary)
+            }
+            .font(DashFont.captionStrong)
+            .foregroundStyle(isSelected ? Dash.textPrimary : Dash.textSecondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isSelected ? Color.white.opacity(0.1) : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityValue(DashFormat.spoken(seconds))
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+
     // MARK: Figures
 
     private var stats: some View {
         let isToday = Calendar.current.isDateInToday(date)
-        let share = layout.trackedSeconds > 0 ? Int((item.seconds / layout.trackedSeconds * 100).rounded()) : 0
+        let share = layout.activeSeconds > 0 ? DashFormat.percent(item.seconds / layout.activeSeconds) : "0%"
         let first = item.sessions.first
         let last = item.sessions.max { $0.endedAt < $1.endedAt }
         return HStack(spacing: 0) {
             stat("Total", systemImage: "sum", value: DashFormat.duration(item.seconds),
-                 detail: "\(share)% of tracked time")
+                 detail: "\(share) of screen time")
             divider
             stat("First used", systemImage: "arrow.right.to.line", value: DashFormat.time(item.firstUsed),
                  detail: first.map { "for \(DashFormat.duration($0.duration))" } ?? " ")

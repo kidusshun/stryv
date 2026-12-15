@@ -85,6 +85,13 @@ enum DashFormat {
         return rest == 0 ? "\(hours)h" : "\(hours)h \(rest)m"
     }
 
+    /// "42%", or "<1%" for a sliver that would otherwise read as nothing.
+    static func percent(_ share: Double) -> String {
+        guard share.isFinite, share > 0 else { return "0%" }
+        if share < 0.005 { return "<1%" }
+        return "\(Int((min(1, share) * 100).rounded()))%"
+    }
+
     /// Spoken form for VoiceOver: "3 hours 24 minutes".
     static func spoken(_ seconds: TimeInterval) -> String {
         Format.spokenDuration(minutes: max(0, Int((seconds / 60).rounded())))

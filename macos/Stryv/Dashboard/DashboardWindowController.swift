@@ -34,8 +34,10 @@ final class DashboardNavigation: ObservableObject {
     @Published var isComposingIntent = false
     /// The app or website opened from the day's report, shown in place of the timeline.
     @Published var usageDetail: ActivityUsageID?
-    /// The timeline block whose visits are listed beside the timeline.
+    /// The timeline block whose visits are listed beside the timeline, in place of the report.
     @Published var selectedBlockID: String?
+    /// Whether the daily report ranks categories or apps and websites.
+    @Published var reportMode: DailyReportMode = .categories
     /// "Change category" for a visit, page, app or website, shown as a sheet.
     @Published var categoryChange: CategoryChangeRequest?
     #if DEBUG
@@ -131,9 +133,10 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         var delay: Double = 1.2
     }
 
-    /// Renders the open dashboard to PNGs for QA: <path>-today.png, <path>-categories.png,
-    /// <path>-rules.png, then the day's top app, its busiest website and its busiest browser
-    /// as <path>-app.png, <path>-website.png and <path>-browser.png. Uses whatever data the
+    /// Renders the open dashboard to PNGs for QA: <path>-today.png, the report's Apps & Sites
+    /// view as <path>-today-apps.png, the longest timeline block's visits as <path>-today-block.png,
+    /// <path>-categories.png, <path>-rules.png, then the day's top app, its busiest website and
+    /// its busiest browser as <path>-app.png, <path>-website.png and <path>-browser.png. Uses whatever data the
     /// tracker has (fixtures in demo mode). With STRYV_DASHBOARD_SNAPSHOT_SET=corrections it
     /// instead captures "Change category": its entry points and each scope of the sheet, as
     /// <path>-change-*.png, with the sheet drawn over the window.
@@ -150,13 +153,23 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
 
     private func pageShots(_ day: ActivityDay?) -> [Shot] {
         let navigation = self.navigation
-        func page(_ name: String, _ page: DashboardPage, _ detail: ActivityUsageID? = nil) -> Shot {
+        func page(
+            _ name: String, _ page: DashboardPage, _ detail: ActivityUsageID? = nil,
+            mode: DailyReportMode = .categories, block: String? = nil
+        ) -> Shot {
             Shot(name: name) {
                 navigation.page = page
                 navigation.usageDetail = detail
+                navigation.reportMode = mode
+                navigation.selectedBlockID = block
             }
         }
-        var shots = [page("today", .today), page("categories", .categories), page("rules", .rules)]
+        var shots = [page("today", .today), page("today-apps", .today, mode: .appsAndSites)]
+        if let day {
+            let longest = DayLayout(day: day).blocks.max { $0.trackedSeconds < $1.trackedSeconds }
+            if let longest { shots.append(page("today-block", .today, block: longest.id)) }
+        }
+        shots += [page("categories", .categories), page("rules", .rules)]
         if let day {
             let usage = ActivityUsageDay(sessions: day.sessions)
             let browser = usage.apps
@@ -207,21 +220,15 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             return request
         }
 
-        let window = self.window
-        let frame = window?.frame
         var shots = [
             Shot(name: "change-timeline") {
                 navigation.page = .today
                 navigation.usageDetail = nil
                 navigation.revealsRowActions = false
+                // The block's visits take the report's place beside the timeline.
                 navigation.selectedBlockID = block?.id
-                // Tall enough that the block's visits show under the category breakdown.
-                if let frame {
-                    window?.setFrame(NSRect(x: frame.minX, y: frame.maxY - 1240, width: frame.width, height: 1240), display: true)
-                }
             },
             Shot(name: "change-usage") {
-                if let frame { window?.setFrame(frame, display: true) }
                 navigation.selectedBlockID = nil
                 navigation.revealsRowActions = true
                 navigation.usageDetail = .website(website)
@@ -247,6 +254,8 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             navigation.page = .today
             navigation.usageDetail = nil
             navigation.categoryChange = nil
+            navigation.selectedBlockID = nil
+            navigation.reportMode = .categories
             completion()
             return
         }

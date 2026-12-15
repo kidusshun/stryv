@@ -55,6 +55,67 @@ struct ActivityUsageTests {
         #expect(slack.sessions.map(\.id) == ["conversation", "classified-as-break"])
         #expect(slack.sessions.first?.windowTitle == "#design")
         #expect(slack.seconds == 90)
+        #expect(usage.activeTotals.reduce(0) { $0 + $1.seconds } == 90)
+    }
+
+    @Test func combinedBreakdownCountsSiteVisitsOnceAndExcludesIdleTime() throws {
+        let sessions = [
+            session("video", at: 0, duration: 40, activity: .init(
+                appName: "Zen", bundleIdentifier: "app.zen-browser.zen", domain: "www.youtube.com"
+            ), category: learning),
+            session("new-tab", at: 40, duration: 20, activity: .init(
+                appName: "Zen", bundleIdentifier: "app.zen-browser.zen"
+            ), category: work),
+            session("video-again", at: 60, duration: 10, activity: .init(
+                appName: "Safari", bundleIdentifier: "com.apple.Safari", domain: "youtube.com"
+            ), category: learning),
+            session("editor", at: 70, duration: 30, activity: .init(
+                appName: "Xcode", bundleIdentifier: "com.apple.dt.Xcode"
+            ), category: work),
+            session("idle", at: 100, duration: 200, activity: .idle, category: rest),
+        ]
+        let day = ActivityDay(date: start, sessions: sessions)
+        let usage = ActivityUsageDay(sessions: day.sessions)
+
+        #expect(usage.combined.map(\.name) == ["youtube.com", "Xcode", "Zen"])
+        #expect(usage.combined.map(\.seconds) == [50, 30, 20])
+        #expect(usage.combined.last?.sessions.map(\.id) == ["new-tab"])
+        #expect(usage.item(for: .appBundle("app.zen-browser.zen"))?.seconds == 60)
+        #expect(usage.activeTotals.map(\.seconds) == [50, 50])
+        #expect(usage.activeTotals.allSatisfy { $0.id != ActivityDefaults.breakID })
+        #expect(day.totals.first { $0.id == ActivityDefaults.breakID }?.seconds == 200)
+        let blocks = ActivityTimeline.blocks(for: day.sessions, dayStart: start, dayEnd: start.addingTimeInterval(86_400))
+        #expect(blocks.flatMap(\.sessions).contains { $0.id == "idle" && $0.isBreak })
+        #expect(ActivityUsageDay(sessions: [sessions[4]]).combined.isEmpty)
+        #expect(ActivityUsageDay(sessions: [sessions[4]]).activeTotals.isEmpty)
+    }
+
+    @Test func categoryRankingUsesOnlyMatchingTimeAndReturnsFiveItems() {
+        let editor = ActivityIdentity(appName: "Xcode", bundleIdentifier: "com.apple.dt.Xcode")
+        let zen = ActivityIdentity(appName: "Zen", bundleIdentifier: "app.zen-browser.zen", domain: "www.youtube.com")
+        let safari = ActivityIdentity(appName: "Safari", bundleIdentifier: "com.apple.Safari", domain: "youtube.com")
+        let apps = (1...5).map { index in
+            session(
+                "app-\(index)", at: Double(index) * 10, duration: Double(index),
+                activity: .init(appName: "App \(index)", bundleIdentifier: "app.\(index)"), category: work
+            )
+        }
+        let usage = ActivityUsageDay(sessions: apps + [
+            session("editor-work", at: 60, duration: 2, activity: editor, category: work),
+            session("editor-learning", at: 70, duration: 30, activity: editor, category: learning),
+            session("video-work", at: 110, duration: 7, activity: zen, category: work),
+            session("video-work-again", at: 120, duration: 3, activity: safari, category: work),
+            session("video-learning", at: 130, duration: 15, activity: safari, category: learning),
+            session("idle", at: 150, duration: 60, activity: .idle, category: rest),
+        ])
+
+        let leaders = usage.topItems(in: work.id)
+        #expect(leaders.map(\.name) == ["youtube.com", "App 5", "App 4", "App 3", "App 2"])
+        #expect(leaders.map(\.seconds) == [10, 5, 4, 3, 2])
+        #expect(leaders.first?.sessions.map(\.id) == ["video-work", "video-work-again"])
+        #expect(usage.topItems(in: learning.id).map(\.seconds) == [30, 15])
+        #expect(usage.topItems(in: rest.id).isEmpty)
+        #expect(usage.topItems(in: work.id, limit: 0).isEmpty)
     }
 
     @Test func repeatedPageVisitsShareOneEntryAcrossBrowsersAndKeepTheirTimes() throws {

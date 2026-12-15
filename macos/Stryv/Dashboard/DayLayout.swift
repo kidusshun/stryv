@@ -10,50 +10,33 @@ struct DayLayout {
     let dayStart: Date
     let dayEnd: Date
     let blocks: [TimelineBlock]
-    let totals: [ActivityCategoryTotal]
     let trackedSeconds: TimeInterval
-    /// Time per app and per website, longest first. Breaks are left out.
+    /// Active usage by category, app, and site.
     let usage: ActivityUsageDay
-    let longest: ActivitySession?
-    let sessionCount: Int
+    var activeTotals: [ActivityCategoryTotal] { usage.activeTotals }
+    let activeSeconds: TimeInterval
     /// The visit still being recorded, when this is today.
     let ongoingSessionID: String?
 
     init(day: ActivityDay, calendar: Calendar = .current) {
-        self.init(
-            date: day.date, sessions: day.sessions, totals: day.totals,
-            calendar: calendar, ongoingSessionID: day.ongoingSessionID
-        )
+        let start = calendar.startOfDay(for: day.date)
+        let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
+        dayStart = start
+        dayEnd = end
+        ongoingSessionID = day.ongoingSessionID
+
+        let sessions = day.sessions
+            .filter { $0.endedAt > $0.startedAt }
+            .sorted { $0.startedAt < $1.startedAt }
+        blocks = ActivityTimeline.blocks(for: sessions, dayStart: start, dayEnd: end, ongoingSessionID: ongoingSessionID)
+        trackedSeconds = day.totals.reduce(0) { $0 + max(0, $1.seconds) }
+        usage = ActivityUsageDay(sessions: sessions)
+        activeSeconds = usage.activeTotals.reduce(0) { $0 + $1.seconds }
     }
 
     /// An empty day, used when loading fails.
     static func empty(_ date: Date) -> DayLayout {
-        DayLayout(date: date, sessions: [], totals: [])
-    }
-
-    init(
-        date: Date, sessions rawSessions: [ActivitySession], totals rawTotals: [ActivityCategoryTotal],
-        calendar: Calendar = .current, ongoingSessionID: String? = nil
-    ) {
-        let start = calendar.startOfDay(for: date)
-        let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
-        dayStart = start
-        dayEnd = end
-        self.ongoingSessionID = ongoingSessionID
-
-        let sessions = rawSessions
-            .filter { $0.endedAt > $0.startedAt }
-            .sorted { $0.startedAt < $1.startedAt }
-        sessionCount = sessions.count
-
-        blocks = ActivityTimeline.blocks(for: sessions, dayStart: start, dayEnd: end, ongoingSessionID: ongoingSessionID)
-
-        totals = rawTotals.filter { $0.seconds > 0 }.sorted { $0.seconds > $1.seconds }
-        trackedSeconds = totals.reduce(0) { $0 + $1.seconds }
-
-        usage = ActivityUsageDay(sessions: sessions)
-
-        longest = sessions.max { $0.endedAt.timeIntervalSince($0.startedAt) < $1.endedAt.timeIntervalSince($1.startedAt) }
+        DayLayout(day: ActivityDay(date: date, sessions: []))
     }
 
     /// Hours worth showing first: from an hour before the first activity.

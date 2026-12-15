@@ -1,9 +1,8 @@
-import Charts
 import SwiftUI
 import StryvCore
 
-/// Home: one day at a time. A header with day navigation, a band of headline figures, the
-/// day's timeline, and the category breakdown beside it.
+/// Home: one day at a time. A header with day navigation, the day's timeline, and its
+/// screen-time report beside it.
 struct CalendarHomeView: View {
     @EnvironmentObject private var tracking: TrackingModel
     @EnvironmentObject private var navigation: DashboardNavigation
@@ -65,48 +64,53 @@ struct CalendarHomeView: View {
 
     // MARK: Report
 
-    /// The day's figures, timeline, categories, and top apps and websites.
+    /// The day's timeline beside its screen-time report, or beside a selected block's visits.
     private var report: some View {
-        HStack(alignment: .top, spacing: 16) {
-            VStack(spacing: 16) {
-                StatsBand(layout: layout)
-                TimelinePanel(
-                    layout: layout,
-                    isToday: Calendar.current.isDateInToday(navigation.date),
-                    isLoading: layout == nil,
-                    status: tracking.status,
-                    selectedBlockID: $navigation.selectedBlockID,
-                    focusedCategoryID: focusedCategoryID
-                )
-            }
+        let isToday = Calendar.current.isDateInToday(navigation.date)
+        return HStack(alignment: .top, spacing: 16) {
+            TimelinePanel(
+                layout: layout,
+                isToday: isToday,
+                isLoading: layout == nil,
+                status: tracking.status,
+                selectedBlockID: $navigation.selectedBlockID,
+                focusedCategoryID: focusedCategoryID
+            )
             .frame(maxWidth: .infinity)
 
-            ScrollView {
-                VStack(spacing: 16) {
-                    CategoryBreakdownPanel(layout: layout, focusedCategoryID: $focusedCategoryID)
-                    DetailPanel(
-                        layout: layout, selectedBlockID: $navigation.selectedBlockID, openUsage: openUsage,
-                        makeRule: { ruleDraft = $0 }, changeCategory: changeCategory
-                    )
-                    DashPanel {
-                        UsageReportList(
-                            title: "Top websites",
-                            systemImage: "globe",
-                            items: layout?.usage.websites,
-                            emptyText: tracking.status == .needsAccessibility
-                                ? "Websites need Accessibility access."
-                                : "Websites you visit will show up here.",
-                            open: openUsage
-                        )
+            // Outside the scroll view, so the report can bring a category it opens into view.
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Group {
+                        if let block = selectedBlock {
+                            BlockDetailPanel(
+                                block: block, layout: layout,
+                                close: { navigation.selectedBlockID = nil },
+                                makeRule: { ruleDraft = $0 }, changeCategory: changeCategory
+                            )
+                            .id(block.id)
+                        } else {
+                            DailyReportPanel(
+                                layout: layout, isToday: isToday, status: tracking.status,
+                                mode: $navigation.reportMode, focusedCategoryID: $focusedCategoryID,
+                                open: openUsage,
+                                scrollTo: { id in withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: nil) } }
+                            )
+                        }
                     }
+                    .padding(.bottom, 24)
                 }
-                .padding(.bottom, 24)
+                .scrollIndicators(.never)
             }
-            .scrollIndicators(.never)
-            .frame(width: 320)
+            .frame(width: 340)
         }
         .padding(.horizontal, 28)
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private var selectedBlock: TimelineBlock? {
+        guard let id = navigation.selectedBlockID else { return nil }
+        return layout?.blocks.first { $0.id == id }
     }
 
     private func openUsage(_ id: ActivityUsageID) {
@@ -225,285 +229,70 @@ private struct DayNavigator: View {
     }
 }
 
-// MARK: - Headline figures
+// MARK: - Selected block
 
-private struct StatsBand: View {
+/// A timeline block's visits, shown in place of the daily report until closed.
+private struct BlockDetailPanel: View {
+    let block: TimelineBlock
     let layout: DayLayout?
-
-    var body: some View {
-        HStack(spacing: 0) {
-            stat(
-                title: "Tracked",
-                systemImage: "clock",
-                value: layout.map { DashFormat.duration($0.trackedSeconds) } ?? "–",
-                detail: layout.map { "\($0.sessionCount) sessions" } ?? " "
-            )
-            divider
-            stat(
-                title: "Top category",
-                systemImage: "square.stack.3d.up",
-                value: layout?.totals.first?.category.name ?? "–",
-                detail: topCategoryDetail,
-                swatch: layout?.totals.first?.category.color
-            )
-            divider
-            stat(
-                title: "Longest stretch",
-                systemImage: "arrow.left.and.right",
-                value: layout?.longest.map { DashFormat.duration($0.endedAt.timeIntervalSince($0.startedAt)) } ?? "–",
-                detail: layout?.longest.map { "\($0.appName), \(DashFormat.time($0.startedAt))" } ?? " "
-            )
-            divider
-            stat(
-                title: "Top app",
-                systemImage: "app",
-                value: layout?.usage.apps.first?.name ?? "–",
-                detail: layout?.usage.apps.first.map { DashFormat.duration($0.seconds) } ?? " "
-            )
-        }
-        .padding(.vertical, 16)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(RoundedRectangle(cornerRadius: Dash.corner, style: .continuous).fill(Dash.surface))
-        .overlay(RoundedRectangle(cornerRadius: Dash.corner, style: .continuous).strokeBorder(Dash.hairline))
-    }
-
-    private var topCategoryDetail: String {
-        guard let layout, let top = layout.totals.first, layout.trackedSeconds > 0 else { return " " }
-        let share = Int((top.seconds / layout.trackedSeconds * 100).rounded())
-        return "\(DashFormat.duration(top.seconds)) · \(share)%"
-    }
-
-    private var divider: some View {
-        DashHairline(vertical: true).padding(.vertical, 2)
-    }
-
-    private func stat(title: String, systemImage: String, value: String, detail: String, swatch: Color? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: systemImage)
-                .font(DashFont.caption)
-                .foregroundStyle(Dash.textSecondary)
-                .labelStyle(StatLabelStyle())
-            HStack(spacing: 7) {
-                if let swatch { CategorySwatch(color: swatch, size: 10) }
-                Text(value)
-                    .font(DashFont.figure(22))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            }
-            Text(detail)
-                .font(DashFont.caption)
-                .foregroundStyle(Dash.textTertiary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 18)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct StatLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 5) {
-            configuration.icon.font(.system(size: 10, weight: .medium))
-            configuration.title
-        }
-    }
-}
-
-// MARK: - Category breakdown
-
-private struct CategoryBreakdownPanel: View {
-    let layout: DayLayout?
-    @Binding var focusedCategoryID: String?
-
-    var body: some View {
-        DashPanel {
-            VStack(alignment: .leading, spacing: 16) {
-                PanelHeader(title: "Categories", systemImage: "chart.pie") {
-                    if focusedCategoryID != nil {
-                        Button("Show all") { focusedCategoryID = nil }
-                            .buttonStyle(DashButtonStyle(kind: .quiet, compact: true))
-                    }
-                }
-
-                if let layout, !layout.totals.isEmpty {
-                    donut(layout)
-                        .frame(height: 168)
-                        .frame(maxWidth: .infinity)
-
-                    VStack(spacing: 2) {
-                        ForEach(layout.totals) { total in
-                            row(total, of: layout.trackedSeconds)
-                        }
-                    }
-                } else {
-                    Text(layout == nil ? "Loading…" : "No tracked time on this day.")
-                        .font(DashFont.body)
-                        .foregroundStyle(Dash.textSecondary)
-                        .frame(maxWidth: .infinity, minHeight: 80)
-                }
-            }
-        }
-    }
-
-    private func donut(_ layout: DayLayout) -> some View {
-        Chart(layout.totals) { total in
-            SectorMark(
-                angle: .value("Time", total.seconds),
-                innerRadius: .ratio(0.7),
-                angularInset: 1.5
-            )
-            .cornerRadius(3)
-            .foregroundStyle(total.category.color)
-            .opacity(focusedCategoryID == nil || focusedCategoryID == total.category.id ? 1 : 0.25)
-        }
-        .chartLegend(.hidden)
-        .chartBackground { _ in
-            VStack(spacing: 2) {
-                Text(DashFormat.duration(focusedTotal(layout)?.seconds ?? layout.trackedSeconds))
-                    .font(DashFont.figure(20))
-                Text(focusedTotal(layout)?.category.name ?? "tracked")
-                    .font(DashFont.caption)
-                    .foregroundStyle(Dash.textSecondary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: 110)
-        }
-        .accessibilityElement()
-        .accessibilityLabel("Time by category")
-        .accessibilityValue(layout.totals.map { "\($0.category.name) \(DashFormat.spoken($0.seconds))" }.joined(separator: ", "))
-    }
-
-    private func focusedTotal(_ layout: DayLayout) -> ActivityCategoryTotal? {
-        guard let focusedCategoryID else { return nil }
-        return layout.totals.first { $0.category.id == focusedCategoryID }
-    }
-
-    private func row(_ total: ActivityCategoryTotal, of tracked: TimeInterval) -> some View {
-        let share = tracked > 0 ? total.seconds / tracked : 0
-        let isFocused = focusedCategoryID == total.category.id
-        return Button {
-            focusedCategoryID = isFocused ? nil : total.category.id
-        } label: {
-            VStack(spacing: 6) {
-                HStack(spacing: 8) {
-                    CategorySwatch(color: total.category.color)
-                    Text(total.category.name)
-                        .font(DashFont.body)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    Text(DashFormat.duration(total.seconds))
-                        .font(DashFont.body.monospacedDigit())
-                    Text("\(Int((share * 100).rounded()))%")
-                        .font(DashFont.caption.monospacedDigit())
-                        .foregroundStyle(Dash.textTertiary)
-                        .frame(width: 34, alignment: .trailing)
-                }
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.05))
-                        Capsule().fill(total.category.color.opacity(0.85))
-                            .frame(width: max(2, geometry.size.width * share))
-                    }
-                }
-                .frame(height: 3)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(isFocused ? Color.white.opacity(0.07) : .clear)
-            )
-            .opacity(focusedCategoryID == nil || isFocused ? 1 : 0.55)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, -8)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(total.category.name)
-        .accessibilityValue("\(DashFormat.spoken(total.seconds)), \(Int((share * 100).rounded())) percent")
-        .accessibilityHint(isFocused ? "Shows all categories on the timeline" : "Highlights this category on the timeline")
-        .accessibilityAddTraits(isFocused ? .isSelected : [])
-    }
-}
-
-// MARK: - Details
-
-/// The selected block's sessions, or the day's top apps when nothing is selected.
-private struct DetailPanel: View {
-    let layout: DayLayout?
-    @Binding var selectedBlockID: String?
-    let openUsage: (ActivityUsageID) -> Void
+    let close: () -> Void
     let makeRule: (RuleDraft) -> Void
     let changeCategory: (CategoryChangeRequest) -> Void
 
-    private var block: TimelineBlock? {
-        guard let selectedBlockID else { return nil }
-        return layout?.blocks.first { $0.id == selectedBlockID }
-    }
-
     var body: some View {
         DashPanel {
-            if let block {
-                blockDetail(block)
-            } else {
-                UsageReportList(
-                    title: "Top apps",
-                    systemImage: "square.grid.2x2",
-                    items: layout?.usage.apps,
-                    emptyText: "Apps you use will show up here.",
-                    footnote: "Select an app for each session, or a block on the timeline.",
-                    open: openUsage
-                )
-            }
-        }
-    }
+            VStack(alignment: .leading, spacing: 14) {
+                Button(action: close) {
+                    Label("Daily report", systemImage: "chevron.left")
+                }
+                .buttonStyle(DashButtonStyle(kind: .quiet, compact: true))
+                .keyboardShortcut(.cancelAction)
+                .help("Back to the daily report (Esc)")
+                .accessibilityLabel("Back to the daily report")
+                .padding(.leading, -8)
+                .padding(.top, -6)
 
-    private func blockDetail(_ block: TimelineBlock) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            PanelHeader(title: block.isMixed ? "Mixed activity" : block.category.name) {
-                DashIconButton(systemImage: "xmark", label: "Close details", size: 22) { selectedBlockID = nil }
-                    .keyboardShortcut(.cancelAction)
-            }
-            HStack(spacing: 10) {
-                CategorySwatch(color: block.category.color, size: 10)
-                Text(DashFormat.range(block.start, block.end))
-                    .font(DashFont.body.monospacedDigit())
-                Spacer()
-                Text(DashFormat.duration(block.trackedSeconds))
-                    .font(DashFont.bodyStrong.monospacedDigit())
-                    .help("Time recorded in this stretch")
-            }
-            .padding(.bottom, 2)
+                PanelHeader(title: block.isMixed ? "Mixed activity" : block.category.name)
+                HStack(spacing: 10) {
+                    CategorySwatch(color: block.category.color, size: 10)
+                    Text(DashFormat.range(block.start, block.end))
+                        .font(DashFont.body.monospacedDigit())
+                    Spacer()
+                    Text(DashFormat.duration(block.trackedSeconds))
+                        .font(DashFont.bodyStrong.monospacedDigit())
+                        .help("Time recorded in this stretch")
+                }
+                .padding(.bottom, 2)
 
-            if block.isMixed {
-                Text("Brief stretches switching between \(block.composition.count) categories, grouped so the timeline stays readable.")
-                    .font(DashFont.caption)
-                    .foregroundStyle(Dash.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                VStack(spacing: 8) {
-                    ForEach(block.composition) { part in
-                        CompositionRow(part: part, total: block.trackedSeconds)
+                if block.isMixed {
+                    Text("Brief stretches switching between \(block.composition.count) categories, grouped so the timeline stays readable.")
+                        .font(DashFont.caption)
+                        .foregroundStyle(Dash.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(spacing: 8) {
+                        ForEach(block.composition) { part in
+                            CompositionRow(part: part, total: block.trackedSeconds)
+                        }
                     }
                 }
-            }
 
-            DashHairline()
+                DashHairline()
 
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(block.sessions.suffix(30).reversed()) { session in
-                    SessionRow(
-                        session: session,
-                        isOngoing: session.id == layout?.ongoingSessionID,
-                        day: layout?.dayStart ?? session.startedAt,
-                        makeRule: makeRule,
-                        changeCategory: changeCategory
-                    )
-                }
-                if block.sessions.count > 30 {
-                    Text("And \(block.sessions.count - 30) earlier sessions")
-                        .font(DashFont.caption)
-                        .foregroundStyle(Dash.textTertiary)
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(block.sessions.suffix(30).reversed()) { session in
+                        SessionRow(
+                            session: session,
+                            isOngoing: session.id == layout?.ongoingSessionID,
+                            day: layout?.dayStart ?? session.startedAt,
+                            makeRule: makeRule,
+                            changeCategory: changeCategory
+                        )
+                    }
+                    if block.sessions.count > 30 {
+                        Text("And \(block.sessions.count - 30) earlier sessions")
+                            .font(DashFont.caption)
+                            .foregroundStyle(Dash.textTertiary)
+                    }
                 }
             }
         }
