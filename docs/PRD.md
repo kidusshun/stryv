@@ -142,7 +142,7 @@ Requirements:
 - Show total tracked time for the current day.
 - Show active time, idle time, and break time.
 - Show top apps by duration.
-- Show a chronological timeline of the day.
+- Show a chronological timeline of the day. Neighboring activity with the same main category stays in one block of any length until a gap of more than five minutes. Long stretches in different categories stay separate.
 - Show current active app/session.
 
 Acceptance Criteria:

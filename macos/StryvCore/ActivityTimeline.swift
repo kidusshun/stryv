@@ -61,18 +61,20 @@ public struct ActivityTimelineBlock: Identifiable, Sendable {
 
 /// Turns a day's sessions into timeline blocks that stay readable when activity switches often.
 ///
-/// 1. Finished sessions in the same category, no more than `mergeGap` apart, join into a run.
-/// 2. Runs shorter than `fragmentThreshold` that are no more than `clusterGap` apart join into
+/// 1. Finished sessions in the same category, no more than `splitGap` apart, join into a run.
+/// 2. Runs shorter than `fragmentThreshold` that are no more than `splitGap` apart join into
 ///    one cluster, at most `maxClusterSpan` long.
 /// 3. Finished blocks shorter than `preferredBlockSpan` join the closest finished neighbor
-///    within `clusterGap`, including a longer run. Ongoing and isolated blocks can stay short.
+///    within `splitGap`, including a longer run. Ongoing and isolated blocks can stay short.
+/// 4. Finished neighbors with the same main category, no more than `splitGap` apart, become one
+///    block of any length, so a short detour doesn't split a long stretch.
 ///
 /// Breaks are left out, so time away shows as a gap. Blocks never overlap in time. Every other
 /// session is in exactly one block, so the blocks' `trackedSeconds` add up to the day's active time.
 public enum ActivityTimeline {
-    public static let mergeGap: TimeInterval = 120
+    /// Time away longer than this always splits a block.
+    public static let splitGap: TimeInterval = 5 * 60
     public static let fragmentThreshold: TimeInterval = 10 * 60
-    public static let clusterGap: TimeInterval = 5 * 60
     public static let maxClusterSpan: TimeInterval = 60 * 60
     /// At 60 points per hour, a twenty-minute block has room for its label.
     private static let preferredBlockSpan: TimeInterval = 20 * 60
@@ -85,7 +87,7 @@ public enum ActivityTimeline {
         for (index, run) in runs.enumerated() {
             if let last = groups.last, !run.isOngoing, !runs[last.lowerBound].isOngoing,
                run.span < fragmentThreshold, runs[last.lowerBound].span < fragmentThreshold,
-               run.start.timeIntervalSince(runs[index - 1].end) <= clusterGap,
+               run.start.timeIntervalSince(runs[index - 1].end) <= splitGap,
                run.end.timeIntervalSince(runs[last.lowerBound].start) <= maxClusterSpan {
                 groups[groups.count - 1] = last.lowerBound..<(index + 1)
             } else {
@@ -93,23 +95,42 @@ public enum ActivityTimeline {
             }
         }
 
-        return mergeShortBlocks(groups, runs: runs).map { group in
+        func block(_ group: Range<Int>) -> ActivityTimelineBlock {
             ActivityTimelineBlock(
                 sessions: runs[group].flatMap(\.sessions),
                 start: runs[group.lowerBound].start, end: runs[group.upperBound - 1].end,
                 dayStart: dayStart, dayEnd: dayEnd
             )
         }
+
+        // Joining two blocks with the same main category keeps that category on top, so the
+        // whole stretch can be collected before building its block.
+        var stretches: [(group: Range<Int>, categoryID: String)] = []
+        for group in mergeShortBlocks(groups, runs: runs) {
+            let categoryID = block(group).category.id
+            if let last = stretches.last, last.categoryID == categoryID,
+               gap(from: last.group, to: group, in: runs) <= splitGap {
+                stretches[stretches.count - 1].group = last.group.lowerBound..<group.upperBound
+            } else {
+                stretches.append((group, categoryID))
+            }
+        }
+        return stretches.map { block($0.group) }
+    }
+
+    /// Time between two neighboring groups. Infinite when either is still being recorded.
+    private static func gap(from left: Range<Int>, to right: Range<Int>, in runs: [Run]) -> TimeInterval {
+        guard !runs[left.lowerBound].isOngoing, !runs[right.lowerBound].isOngoing else { return .infinity }
+        return runs[right.lowerBound].start.timeIntervalSince(runs[left.upperBound - 1].end)
     }
 
     private static func mergeShortBlocks(_ groups: [Range<Int>], runs: [Run]) -> [Range<Int>] {
         var pending = groups
         var merged: [Range<Int>] = []
 
-        func gap(from left: Range<Int>, to right: Range<Int>) -> TimeInterval {
-            guard !runs[left.lowerBound].isOngoing, !runs[right.lowerBound].isOngoing else { return .infinity }
-            let gap = runs[right.lowerBound].start.timeIntervalSince(runs[left.upperBound - 1].end)
-            return gap <= clusterGap ? gap : .infinity
+        func joinableGap(from left: Range<Int>, to right: Range<Int>) -> TimeInterval {
+            let gap = gap(from: left, to: right, in: runs)
+            return gap <= splitGap ? gap : .infinity
         }
 
         for index in pending.indices {
@@ -122,8 +143,8 @@ public enum ActivityTimeline {
             }
 
             let next = index + 1 < pending.count ? pending[index + 1] : nil
-            let previousGap = merged.last.map { gap(from: $0, to: group) } ?? .infinity
-            let nextGap = next.map { gap(from: group, to: $0) } ?? .infinity
+            let previousGap = merged.last.map { joinableGap(from: $0, to: group) } ?? .infinity
+            let nextGap = next.map { joinableGap(from: group, to: $0) } ?? .infinity
             if let previous = merged.last, previousGap.isFinite, previousGap <= nextGap {
                 merged[merged.count - 1] = previous.lowerBound..<group.upperBound
             } else if let next, nextGap.isFinite {
@@ -164,7 +185,7 @@ public enum ActivityTimeline {
             if let last = runs.last {
                 start = max(start, last.end)
                 let sameCategory = last.categoryID == session.category.id && !last.isOngoing && !isOngoing
-                if end <= start || (sameCategory && start.timeIntervalSince(last.end) <= mergeGap) {
+                if end <= start || (sameCategory && start.timeIntervalSince(last.end) <= splitGap) {
                     runs[runs.count - 1].end = max(last.end, end)
                     runs[runs.count - 1].sessions.append(session)
                     runs[runs.count - 1].isOngoing = last.isOngoing || isOngoing

@@ -50,10 +50,10 @@ struct ActivityTimelineTests {
         let sessions = [
             session("code", at: 9 * 3600, duration: 40 * 60, activity: xcode, category: work),
             session("ping", at: 9 * 3600 + 40 * 60, duration: 30, activity: slack, category: chat),
-            session("more-code", at: 9 * 3600 + 40 * 60 + 30, duration: 25 * 60, activity: xcode, category: work),
+            session("watching", at: 9 * 3600 + 40 * 60 + 30, duration: 25 * 60, activity: youtube, category: fun),
         ]
         let blocks = ActivityTimeline.blocks(for: sessions, dayStart: dayStart, dayEnd: dayEnd)
-        #expect(blocks.map { $0.sessions.map(\.id) } == [["code", "ping"], ["more-code"]])
+        #expect(blocks.map { $0.sessions.map(\.id) } == [["code", "ping"], ["watching"]])
         #expect(blocks.map(\.isMixed) == [true, false])
         #expect(blocks[0].category == work)
         #expect(blocks[0].trackedSeconds == 40 * 60 + 30)
@@ -98,23 +98,43 @@ struct ActivityTimelineTests {
         #expect(finishedBlocks.map { $0.sessions.map(\.id) } == [["finished", "current"]])
     }
 
-    @Test func sameCategorySessionsMergeAcrossSmallGapsOnly() {
+    @Test func sameCategoryJoinsAtAnyLengthUntilTheGapPassesFiveMinutes() {
+        let hour: TimeInterval = 3600
         let sessions = [
-            session("a", at: 3600, duration: 15 * 60, activity: xcode, category: work),
-            session("b", at: 3600 + 16 * 60, duration: 15 * 60, activity: xcode, category: work),
-            session("c", at: 3600 + 40 * 60, duration: 15 * 60, activity: xcode, category: work),
+            session("a", at: hour, duration: 2 * hour, activity: xcode, category: work),
+            session("b", at: 3 * hour + 5 * 60, duration: 2 * hour, activity: xcode, category: work),
+            session("c", at: 5 * hour + 5 * 60 + 5 * 60 + 1, duration: 2 * hour, activity: xcode, category: work),
         ]
         let blocks = ActivityTimeline.blocks(for: sessions, dayStart: dayStart, dayEnd: dayEnd)
         #expect(blocks.map { $0.sessions.map(\.id) } == [["a", "b"], ["c"]])
-        #expect(blocks[0].span == 31 * 60)
-        #expect(blocks[0].trackedSeconds == 30 * 60)
+        #expect(blocks[0].span == 4 * hour + 5 * 60)
+        #expect(blocks[0].trackedSeconds == 4 * hour)
+    }
+
+    @Test func shortDetoursDoNotSplitALongStretch() {
+        let sessions = [
+            session("code", at: 0, duration: 40 * 60, activity: xcode, category: work),
+            session("ping", at: 41 * 60, duration: 4 * 60, activity: slack, category: chat),
+            session("more-code", at: 45 * 60, duration: 40 * 60, activity: xcode, category: work),
+            session("video", at: 85 * 60, duration: 30 * 60, activity: youtube, category: fun),
+            session("evening-code", at: 115 * 60, duration: 30 * 60, activity: xcode, category: work),
+        ]
+        let blocks = ActivityTimeline.blocks(for: sessions, dayStart: dayStart, dayEnd: dayEnd)
+        #expect(blocks.map { $0.sessions.map(\.id) } == [["code", "ping", "more-code"], ["video"], ["evening-code"]])
+        #expect(blocks.map(\.category) == [work, fun, work])
+        #expect(blocks[0].seconds(in: "communication") == 4 * 60)
     }
 
     @Test func clustersStopAtAnHourAndAtLongGaps() {
         var sessions: [ActivitySession] = []
+        // Mostly work for an hour, then mostly video, with constant switching to chat.
         for index in 0..<100 {
-            let category = index.isMultiple(of: 2) ? work : chat
-            sessions.append(session("s\(index)", at: 10 * 3600 + Double(index) * 60, duration: 60, activity: xcode, category: category))
+            let isChat = !index.isMultiple(of: 2)
+            let main = index < 60 ? work : fun
+            sessions.append(session(
+                "s\(index)", at: 10 * 3600 + Double(index) * 60 + (isChat ? 10 : 0), duration: isChat ? 50 : 70,
+                activity: xcode, category: isChat ? chat : main
+            ))
         }
         sessions.append(session("later", at: 10 * 3600 + 100 * 60 + 6 * 60, duration: 60, activity: slack, category: chat))
 
