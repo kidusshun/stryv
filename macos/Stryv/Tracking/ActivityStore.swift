@@ -198,6 +198,72 @@ final class ActivityStore: @unchecked Sendable {
         }
     }
 
+    func reviewRecords(knownCategories: Set<String>) async throws -> [ActivityRecord] {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                continuation.resume(with: Result { try self.selectReviewRecords(knownCategories: knownCategories) })
+            }
+        }
+    }
+
+    func hasUncategorizedActivity(knownCategories: Set<String>) async throws -> Bool {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                continuation.resume(with: Result {
+                    try self.reviewQuery(columns: "1", limit: "LIMIT 1", knownCategories: knownCategories) { query in
+                        try self.step(query) == SQLITE_ROW
+                    }
+                })
+            }
+        }
+    }
+
+    private func selectReviewRecords(knownCategories: Set<String>) throws -> [ActivityRecord] {
+        try reviewQuery(
+            columns: "id, started_at, ended_at, app_name, bundle_identifier, NULL, domain, is_break, category_id",
+            knownCategories: knownCategories, read: readRecords
+        )
+    }
+
+    private func reviewQuery<T>(
+        columns: String, limit: String = "", knownCategories: Set<String>, read: (OpaquePointer) throws -> T
+    ) throws -> T {
+        let classified = knownCategories.subtracting([ActivityDefaults.uncategorizedID]).sorted()
+        let placeholders = Array(repeating: "?", count: classified.count).joined(separator: ", ")
+        return try statement("""
+            SELECT \(columns)
+            FROM activity_sessions
+            WHERE is_break = 0 AND ended_at > started_at AND category_id NOT IN (\(placeholders))
+            \(limit)
+            """) { query in
+            for (index, category) in classified.enumerated() {
+                try bind(category, to: query, at: Int32(index + 1))
+            }
+            return try read(query)
+        }
+    }
+
+    func categorizeReviewItem(
+        _ id: ActivityUsageID, as categoryID: String,
+        knownCategories: Set<String>, saving preferences: ActivityPreferences
+    ) throws -> Int {
+        try queue.sync {
+            try execute("BEGIN IMMEDIATE")
+            do {
+                let changes = try selectReviewRecords(knownCategories: knownCategories)
+                    .filter { ActivityReviewItem.identity(for: $0.identity) == id }
+                    .map { ActivityCategoryChange(id: $0.id, previousCategoryID: $0.categoryID) }
+                try writeCategories(changes, to: categoryID)
+                try writePreferences(preferences)
+                try execute("COMMIT")
+                return changes.count
+            } catch {
+                try? execute("ROLLBACK")
+                throw error
+            }
+        }
+    }
+
     func previewCategoryChanges(
         startingIn interval: DateInterval, field: ActivityMatchField, pattern: String,
         categoryID: String, knownCategories: Set<String>
@@ -228,25 +294,30 @@ final class ActivityStore: @unchecked Sendable {
     private func updateStoredCategories(_ changes: [ActivityCategoryChange], to categoryID: String) throws {
         try execute("BEGIN IMMEDIATE")
         do {
-            try statement("""
-                UPDATE activity_sessions SET category_id = ?1
-                WHERE id = ?2 AND is_break = 0 AND (?3 IS NULL OR category_id = ?3)
-                """) { query in
-                for change in changes {
-                    try bind(categoryID, to: query, at: 1)
-                    try bind(change.id, to: query, at: 2)
-                    try bind(change.previousCategoryID, to: query, at: 3)
-                    _ = try step(query)
-                    guard sqlite3_changes(connection) == 1 else {
-                        throw change.previousCategoryID == nil ? StoreError.missingVisit : StoreError.stalePreview
-                    }
-                    guard sqlite3_reset(query) == SQLITE_OK else { throw databaseError }
-                }
-            }
+            try writeCategories(changes, to: categoryID)
             try execute("COMMIT")
         } catch {
             try? execute("ROLLBACK")
             throw error
+        }
+    }
+
+    private func writeCategories(_ changes: [ActivityCategoryChange], to categoryID: String) throws {
+        guard !changes.isEmpty else { return }
+        try statement("""
+            UPDATE activity_sessions SET category_id = ?1
+            WHERE id = ?2 AND is_break = 0 AND (?3 IS NULL OR category_id = ?3)
+            """) { query in
+            for change in changes {
+                try bind(categoryID, to: query, at: 1)
+                try bind(change.id, to: query, at: 2)
+                try bind(change.previousCategoryID, to: query, at: 3)
+                _ = try step(query)
+                guard sqlite3_changes(connection) == 1 else {
+                    throw change.previousCategoryID == nil ? StoreError.missingVisit : StoreError.stalePreview
+                }
+                guard sqlite3_reset(query) == SQLITE_OK else { throw databaseError }
+            }
         }
     }
 
@@ -277,24 +348,28 @@ final class ActivityStore: @unchecked Sendable {
             guard sqlite3_bind_double(query, 1, interval.start.timeIntervalSinceReferenceDate) == SQLITE_OK,
                   sqlite3_bind_double(query, 2, interval.end.timeIntervalSinceReferenceDate) == SQLITE_OK
             else { throw databaseError }
-            var records: [ActivityRecord] = []
-            while try step(query) == SQLITE_ROW {
-                guard let id = string(query, 0), let name = string(query, 3),
-                      let bundleID = string(query, 4), let categoryID = string(query, 8)
-                else { throw StoreError.invalidSession }
-                records.append(ActivityRecord(
-                    id: id,
-                    startedAt: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(query, 1)),
-                    endedAt: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(query, 2)),
-                    identity: ActivityIdentity(
-                        appName: name, bundleIdentifier: bundleID,
-                        windowTitle: string(query, 5), domain: string(query, 6), isBreak: sqlite3_column_int(query, 7) == 1
-                    ),
-                    categoryID: categoryID
-                ))
-            }
-            return records
+            return try readRecords(query)
         }
+    }
+
+    private func readRecords(_ query: OpaquePointer) throws -> [ActivityRecord] {
+        var records: [ActivityRecord] = []
+        while try step(query) == SQLITE_ROW {
+            guard let id = string(query, 0), let name = string(query, 3),
+                  let bundleID = string(query, 4), let categoryID = string(query, 8)
+            else { throw StoreError.invalidSession }
+            records.append(ActivityRecord(
+                id: id,
+                startedAt: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(query, 1)),
+                endedAt: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(query, 2)),
+                identity: ActivityIdentity(
+                    appName: name, bundleIdentifier: bundleID,
+                    windowTitle: string(query, 5), domain: string(query, 6), isBreak: sqlite3_column_int(query, 7) == 1
+                ),
+                categoryID: categoryID
+            ))
+        }
+        return records
     }
 
     private func execute(_ sql: String) throws {

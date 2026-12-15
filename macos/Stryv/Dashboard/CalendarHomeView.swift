@@ -94,7 +94,8 @@ struct CalendarHomeView: View {
                                 layout: layout, isToday: isToday, status: tracking.status,
                                 mode: $navigation.reportMode, focusedCategoryID: $focusedCategoryID,
                                 open: openUsage,
-                                scrollTo: { id in withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: nil) } }
+                                scrollTo: { id in withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: nil) } },
+                                reviewUncategorized: { navigation.page = .uncategorized }
                             )
                         }
                     }

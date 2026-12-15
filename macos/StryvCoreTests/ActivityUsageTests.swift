@@ -171,6 +171,55 @@ struct ActivityUsageTests {
         #expect(browser.entries.first?.seconds == 60)
     }
 
+    @Test func reviewGroupsOnlyUncategorizedVisitsAcrossBrowsers() {
+        let zen = ActivityIdentity(appName: "Zen", bundleIdentifier: "app.zen-browser.zen", domain: "www.example.org")
+        let safari = ActivityIdentity(appName: "Safari", bundleIdentifier: "com.apple.Safari", domain: "example.org")
+        let editor = ActivityIdentity(appName: "Editor", bundleIdentifier: "com.example.Editor")
+        let unknown = ActivityCategory(id: ActivityDefaults.uncategorizedID, name: "Uncategorized", colorHex: "#B2A99E")
+        let items = ActivityReviewItem.ranked(in: [
+            session("site-1", at: 0, duration: 40, activity: zen, category: unknown),
+            session("categorized", at: 45, duration: 90, activity: zen, category: work),
+            session("site-2", at: 150, duration: 10, activity: safari, category: unknown),
+            session("app", at: 200, duration: 35, activity: editor, category: unknown),
+            session("empty", at: 240, duration: 0, activity: editor, category: unknown),
+            session("idle", at: 250, duration: 60, activity: .idle, category: unknown),
+        ])
+
+        #expect(items.map(\.name) == ["example.org", "Editor"])
+        #expect(items.map(\.seconds) == [50, 35])
+        #expect(items.map(\.visits) == [2, 1])
+        #expect(items.first?.lastUsed == start.addingTimeInterval(160))
+    }
+
+    @Test func reviewRulesMatchOnlyTheWebsiteOrAppEntry() throws {
+        let zen = ActivityIdentity(appName: "Zen", bundleIdentifier: "app.zen-browser.zen")
+        let page = ActivityIdentity(appName: "Zen", bundleIdentifier: zen.bundleIdentifier, domain: "www.example.org")
+        let subdomain = ActivityIdentity(appName: "Zen", bundleIdentifier: zen.bundleIdentifier, domain: "docs.example.org")
+        let unnamed = ActivityIdentity(appName: "Editor", bundleIdentifier: "")
+        let similar = ActivityIdentity(appName: "Editor Preview", bundleIdentifier: "")
+        let unknown = ActivityCategory(id: ActivityDefaults.uncategorizedID, name: "Uncategorized", colorHex: "#B2A99E")
+        let items = ActivityReviewItem.ranked(in: [zen, page, unnamed].enumerated().map { index, activity in
+            session("visit-\(index)", at: Double(index) * 20, duration: 10, activity: activity, category: unknown)
+        })
+        let rules = try items.map { item in
+            let match = try #require(item.match)
+            return ActivityRule(id: item.name, name: item.name, field: match.field, pattern: match.pattern, categoryID: work.id)
+        }
+        let encoded = try JSONEncoder().encode(rules)
+        #expect(try JSONDecoder().decode([ActivityRule].self, from: encoded) == rules)
+        for rule in rules {
+            let names = [zen, page, subdomain, unnamed, similar].enumerated().filter {
+                rule.field.matches(rule.pattern, activity: $0.element)
+            }.map(\.offset)
+            switch rule.field {
+            case .appBundleWithoutWebsite: #expect(names == [0])
+            case .exactDomain: #expect(names == [1])
+            case .appNameWithoutWebsite: #expect(names == [3])
+            default: Issue.record("Unexpected review match")
+            }
+        }
+    }
+
     private func session(
         _ id: String, at offset: TimeInterval, duration: TimeInterval,
         activity: ActivityIdentity, category: ActivityCategory

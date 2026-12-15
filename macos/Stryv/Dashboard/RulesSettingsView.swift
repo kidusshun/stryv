@@ -26,6 +26,9 @@ struct RuleDraft: Identifiable {
         case .appName: pattern = session.appName
         case .bundleIdentifier: pattern = session.bundleIdentifier
         case .domain: pattern = session.domain ?? ""
+        case .exactDomain: pattern = session.domain.flatMap(DomainRules.normalize) ?? session.domain ?? ""
+        case .appBundleWithoutWebsite: pattern = session.bundleIdentifier
+        case .appNameWithoutWebsite: pattern = session.appName
         case .windowTitle: pattern = session.windowTitle ?? ""
         }
         return RuleDraft(ruleID: nil, name: pattern, field: field, pattern: pattern, categoryID: session.category.id, isEnabled: true)
@@ -311,7 +314,7 @@ struct RuleEditorView: View {
                 .padding(.bottom, 20)
 
             VStack(alignment: .leading, spacing: 18) {
-                FormRow(title: "When") {
+                FormRow(title: "When", detail: fieldDetail) {
                     HStack(spacing: 8) {
                         Picker("Match", selection: $draft.field) {
                             ForEach(ActivityMatchField.allCases, id: \.self) { field in
@@ -319,7 +322,7 @@ struct RuleEditorView: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(width: 160)
+                        .fixedSize()
                         Text("matches")
                             .font(DashFont.body)
                             .foregroundStyle(Dash.textSecondary)
@@ -388,7 +391,35 @@ struct RuleEditorView: View {
         case .appName: "Xcode"
         case .bundleIdentifier: "com.apple.dt.Xcode"
         case .domain: "github.com"
+        case .exactDomain: "docs.github.com"
+        case .appBundleWithoutWebsite: "com.apple.Safari"
+        case .appNameWithoutWebsite: "Safari"
         case .windowTitle: "Keyword in the title"
+        }
+    }
+
+    /// What the chosen field matches, so a site rule reads as exact or as covering subdomains.
+    private var fieldDetail: String {
+        let site = DomainRules.normalize(trimmedPattern) ?? ""
+        switch draft.field {
+        case .appName:
+            return "Any app whose name contains this text."
+        case .bundleIdentifier:
+            return "One app by its bundle identifier, including any website open in it."
+        case .domain:
+            return site.isEmpty
+                ? "The site and every subdomain of it, in any browser."
+                : "\(site) and every subdomain of it, in any browser."
+        case .exactDomain:
+            return site.isEmpty
+                ? "Only this site, with or without www, in any browser. Other subdomains don't match."
+                : "Only \(site), with or without www, in any browser. Other subdomains of it don't match."
+        case .appBundleWithoutWebsite:
+            return "One app by its bundle identifier, only while no website is open in it."
+        case .appNameWithoutWebsite:
+            return "An app with exactly this name and no bundle identifier, only while no website is open in it."
+        case .windowTitle:
+            return "Any window or tab whose title contains this text, in any app."
         }
     }
 

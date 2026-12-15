@@ -28,6 +28,8 @@ struct DailyReportPanel: View {
     let open: (ActivityUsageID) -> Void
     /// Scrolls the report column, with no anchor, to a view in this panel by its id.
     var scrollTo: (String) -> Void = { _ in }
+    /// Opens the Uncategorized page, offered under the open Uncategorized category.
+    var reviewUncategorized: (() -> Void)?
 
     @State private var showsAllItems = false
     /// The donut slice under the pointer. Transient: it only emphasizes a slice and its rows,
@@ -344,7 +346,8 @@ struct DailyReportPanel: View {
                                 total: total,
                                 items: layout.usage.topItems(in: total.category.id, limit: Self.categoryItemLimit),
                                 isOutsideSites: { isOutsideSites($0, in: layout) },
-                                open: open
+                                open: open,
+                                review: total.category.id == ActivityDefaults.uncategorizedID ? reviewUncategorized : nil
                             )
                         }
                     }
@@ -544,6 +547,8 @@ private struct CategoryItemsList: View {
     let items: [ActivityUsage]
     let isOutsideSites: (ActivityUsage) -> Bool
     let open: (ActivityUsageID) -> Void
+    /// Opens the Uncategorized page. Only set for the Uncategorized category.
+    var review: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -554,6 +559,15 @@ private struct CategoryItemsList: View {
                     share: total.seconds > 0 ? item.seconds / total.seconds : 0,
                     isOutsideSites: isOutsideSites(item)
                 ) { open(item.id) }
+            }
+            if let review {
+                Button(action: review) {
+                    Label("Sort uncategorized apps and sites", systemImage: "tray")
+                }
+                .buttonStyle(DashButtonStyle(kind: .secondary, compact: true))
+                .help("Open the Uncategorized page (⌘U)")
+                .padding(.horizontal, 8)
+                .padding(.top, 6)
             }
             Text("Time in \(total.category.name) only. Open one for its whole day.")
                 .font(DashFont.caption)

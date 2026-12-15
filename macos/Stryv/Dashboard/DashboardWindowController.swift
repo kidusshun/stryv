@@ -4,6 +4,7 @@ import StryvCore
 
 enum DashboardPage: String, CaseIterable, Identifiable {
     case today
+    case uncategorized
     case categories
     case rules
 
@@ -12,6 +13,7 @@ enum DashboardPage: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .today: "Calendar"
+        case .uncategorized: "Uncategorized"
         case .categories: "Categories"
         case .rules: "Rules"
         }
@@ -20,6 +22,7 @@ enum DashboardPage: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .today: "calendar"
+        case .uncategorized: "tray"
         case .categories: "square.stack.3d.up"
         case .rules: "list.bullet.rectangle"
         }
@@ -169,7 +172,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
             let longest = DayLayout(day: day).blocks.max { $0.trackedSeconds < $1.trackedSeconds }
             if let longest { shots.append(page("today-block", .today, block: longest.id)) }
         }
-        shots += [page("categories", .categories), page("rules", .rules)]
+        shots += [page("uncategorized", .uncategorized), page("categories", .categories), page("rules", .rules)]
         if let day {
             let usage = ActivityUsageDay(sessions: day.sessions)
             let browser = usage.apps

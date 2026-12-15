@@ -9,6 +9,11 @@ public enum ActivityUsageID: Hashable, Sendable {
         if case .website = self { return true }
         return false
     }
+
+    static func app(named name: String, bundleIdentifier: String) -> Self {
+        let bundle = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        return bundle.isEmpty ? .appName(name) : .appBundle(bundle.lowercased())
+    }
 }
 
 public struct ActivityUsage: Identifiable, Sendable {
@@ -54,8 +59,7 @@ public struct ActivityUsageDay: Sendable {
         var websiteSessions: [ActivityUsageID: [ActivitySession]] = [:]
 
         for session in activeSessions {
-            let bundleID = session.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-            let appID: ActivityUsageID = bundleID.isEmpty ? .appName(session.appName) : .appBundle(bundleID.lowercased())
+            let appID = ActivityUsageID.app(named: session.appName, bundleIdentifier: session.bundleIdentifier)
             appSessions[appID, default: []].append(session)
             if let website = session.domain.flatMap(DomainRules.normalize) {
                 websiteSessions[.website(website), default: []].append(session)

@@ -171,11 +171,99 @@ final class TrackingModel: ObservableObject {
         revision &+= 1
     }
 
+    func hasUncategorizedActivity() async throws -> Bool {
+        let knownCategories = Set(categories.map(\.id))
+        if reviewMode {
+            return demoRecords().contains { isReviewRecord($0, knownCategories: knownCategories) }
+        }
+        guard let store else { throw TrackingError.unavailable }
+        if let current = openSession?.ending(at: Date()),
+           isReviewRecord(current, knownCategories: knownCategories) {
+            return true
+        }
+        return try await store.hasUncategorizedActivity(knownCategories: knownCategories)
+    }
+
+    func uncategorizedItems() async throws -> [ActivityReviewItem] {
+        let categoriesByID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+        let knownCategories = Set(categoriesByID.keys)
+        let interval = DateInterval(start: .distantPast, end: .distantFuture)
+        let records: [ActivityRecord]
+        if reviewMode {
+            records = demoRecords().filter { isReviewRecord($0, knownCategories: knownCategories) }
+        } else {
+            guard let store else { throw TrackingError.unavailable }
+            let stored = try await store.reviewRecords(knownCategories: knownCategories)
+            if let current = openSession?.ending(at: Date()),
+               isReviewRecord(current, knownCategories: knownCategories),
+               !stored.contains(where: { $0.id == current.id }) {
+                records = stored + [current]
+            } else {
+                records = stored
+            }
+        }
+        return ActivityReviewItem.ranked(in: records.compactMap { record in
+            record.session(in: interval, categories: categoriesByID)
+        })
+    }
+
+    func categorizeReviewItem(_ item: ActivityReviewItem, as categoryID: String) throws -> Int {
+        try validateCorrectionCategory(categoryID)
+        guard categoryID != ActivityDefaults.uncategorizedID else { throw TrackingError.missingCategory }
+        guard let match = item.match else { throw TrackingError.reviewRuleUnavailable }
+        let now = Date()
+        let knownCategories = Set(categories.map(\.id))
+        let updatedPreferences = try preferencesWithCategoryRule(
+            name: String(item.name.prefix(80)), field: match.field, pattern: match.pattern, categoryID: categoryID
+        )
+        let moved: Int
+        if reviewMode {
+            let matches = demoRecords().filter {
+                isReviewRecord($0, knownCategories: knownCategories)
+                    && ActivityReviewItem.identity(for: $0.identity) == item.id
+            }
+            for record in matches { demoCategoryIDs[record.id] = categoryID }
+            moved = matches.count
+        } else {
+            guard let store else { throw TrackingError.unavailable }
+            moved = try store.categorizeReviewItem(
+                item.id, as: categoryID, knownCategories: knownCategories, saving: updatedPreferences
+            )
+        }
+        let movesCurrent = openSession?.ending(at: now).map {
+            isReviewRecord($0, knownCategories: knownCategories)
+                && ActivityReviewItem.identity(for: $0.identity) == item.id
+        } ?? false
+        if movesCurrent {
+            openSession?.categoryID = categoryID
+            openSession?.hasManualCategory = true
+        }
+        publish(updatedPreferences, at: now)
+        revision &+= 1
+        return moved + (movesCurrent ? 1 : 0)
+    }
+
+    private func isReviewRecord(_ record: ActivityRecord, knownCategories: Set<String>) -> Bool {
+        ActivityReviewItem.includes(
+            record.identity, categoryID: record.categoryID, knownCategories: knownCategories,
+            startedAt: record.startedAt, endedAt: record.endedAt
+        )
+    }
+
     func saveCategoryRule(
         name: String, field: ActivityMatchField, pattern: String, categoryID: String
     ) async throws {
         try validateCorrectionCategory(categoryID)
         guard let pattern = field.normalizedPattern(pattern) else { throw TrackingError.invalidPattern(field) }
+        let next = try preferencesWithCategoryRule(
+            name: name, field: field, pattern: pattern, categoryID: categoryID
+        )
+        try apply(next)
+    }
+
+    private func preferencesWithCategoryRule(
+        name: String, field: ActivityMatchField, pattern: String, categoryID: String
+    ) throws -> ActivityPreferences {
         var next = preferences
         let index = next.rules.firstIndex {
             $0.field == field && $0.pattern.caseInsensitiveCompare(pattern) == .orderedSame
@@ -187,7 +275,7 @@ final class TrackingModel: ObservableObject {
         )
         // The correction must take precedence over broader rules that also match this activity.
         next.rules.insert(rule, at: 0)
-        try apply(next)
+        return next
     }
 
     func previewCategoryChanges(
@@ -369,6 +457,10 @@ final class TrackingModel: ObservableObject {
             guard let store else { throw TrackingError.unavailable }
             try store.save(preferences)
         }
+        publish(preferences, at: date)
+    }
+
+    private func publish(_ preferences: ActivityPreferences, at date: Date) {
         self.preferences = preferences
         let categoriesChanged = categories != preferences.categories
         if categoriesChanged { categories = preferences.categories }
@@ -462,7 +554,7 @@ final class TrackingModel: ObservableObject {
 private enum TrackingError: LocalizedError {
     case invalidDate, invalidColor, invalidName, duplicateCategory, missingCategory, requiredCategory
     case invalidPattern(ActivityMatchField), missingRule, invalidDuration, unavailable
-    case invalidCorrectionRange, missingVisit, stalePreview
+    case invalidCorrectionRange, missingVisit, stalePreview, reviewRuleUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -474,10 +566,13 @@ private enum TrackingError: LocalizedError {
         case .missingCategory: "Choose an existing category."
         case .requiredCategory: "This category is required for tracking."
         case .invalidPattern(let field):
-            field == .domain ? "Enter a valid website domain, such as youtube.com." : "Enter a match with 1 to 255 characters."
+            field == .domain || field == .exactDomain
+                ? "Enter a valid website domain, such as youtube.com."
+                : "Enter a match with 1 to 255 characters."
         case .missingRule: "This rule no longer exists."
         case .missingVisit: "This visit can’t be changed."
         case .stalePreview: "Some visits changed. Preview the range again before applying."
+        case .reviewRuleUnavailable: "This app or site does not have a usable identifier for a rule."
         case .invalidDuration: "Use a duration between 1 minute and 24 hours."
         case .unavailable: "The local activity database isn’t available."
         }

@@ -760,7 +760,8 @@ struct CategoryChangeView: View {
         let name: String
         switch target.field {
         case .bundleIdentifier, .appName: name = request.appName
-        case .domain: name = pattern
+        case .domain, .exactDomain: name = pattern
+        case .appBundleWithoutWebsite, .appNameWithoutWebsite: name = "\(request.appName) outside websites"
         case .windowTitle: name = "Title: \(pattern)"
         }
         return String(name.prefix(80))

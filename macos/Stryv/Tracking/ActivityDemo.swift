@@ -42,6 +42,10 @@ enum ActivityDemo {
         Block(16, 0, 4, "Safari", "entertainment", "com.apple.Safari", host: "youtube.com"),
         Block(16, 9, 39, "Safari", "work", "com.apple.Safari", title: "Pull requests", host: "github.com"),
         Block(16, 52, 26, "Photos", "personal", "com.apple.Photos", title: "Favorites"),
+        Block(17, 18, 8, "Zen", ActivityDefaults.uncategorizedID, "app.zen-browser.zen", host: "example.org"),
+        Block(17, 26, 6, "Terminal", ActivityDefaults.uncategorizedID, "com.apple.Terminal"),
+        Block(17, 32, 4, "Safari", ActivityDefaults.uncategorizedID, "com.apple.Safari", host: "example.org"),
+        Block(17, 36, 3, "Calculator", ActivityDefaults.uncategorizedID, "com.apple.calculator"),
     ]
 
     static func records(for interval: DateInterval, calendar: Calendar) -> [ActivityRecord] {

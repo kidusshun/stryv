@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import StryvCore
 
@@ -5,15 +6,24 @@ import StryvCore
 struct DashboardRootView: View {
     @EnvironmentObject private var tracking: TrackingModel
     @EnvironmentObject private var navigation: DashboardNavigation
+    /// Last known answer; kept as-is when a check fails or is cancelled.
+    @State private var hasUncategorizedActivity = false
+    /// The throttled revision the next review check runs for; `nil` until the first one arrives.
+    @State private var reviewCheckRevision: Int?
+
+    /// Revision bumps arrive in bursts while tracking writes. One check per window keeps the
+    /// dot within this much of the data without re-querying on every bump.
+    private static let reviewCheckInterval: DispatchQueue.SchedulerTimeType.Stride = .seconds(2)
 
     var body: some View {
         HStack(spacing: 0) {
-            DashboardSidebar()
+            DashboardSidebar(hasUncategorizedActivity: hasUncategorizedActivity)
                 .frame(width: 216)
             DashHairline(vertical: true)
             Group {
                 switch navigation.page {
                 case .today: CalendarHomeView()
+                case .uncategorized: UncategorizedReviewView()
                 case .categories: CategoriesSettingsView()
                 case .rules: RulesSettingsView()
                 }
@@ -30,12 +40,40 @@ struct DashboardRootView: View {
                 .environmentObject(tracking)
                 .preferredColorScheme(.dark)
         }
+        .task {
+            // Runs only while the dashboard is mounted. `throttle(latest:)` emits the current
+            // revision at once, then the newest one at most once per interval, so a steady
+            // stream of bumps still yields a check every interval instead of starving it.
+            let revisions = tracking.$revision
+                .throttle(for: Self.reviewCheckInterval, scheduler: DispatchQueue.main, latest: true)
+                .values
+            for await revision in revisions {
+                reviewCheckRevision = revision
+            }
+        }
+        .task(id: reviewCheckRevision) {
+            guard reviewCheckRevision != nil else { return }
+            await refreshUncategorizedActivity()
+        }
+    }
+
+    private func refreshUncategorizedActivity() async {
+        do {
+            let hasActivity = try await tracking.hasUncategorizedActivity()
+            guard !Task.isCancelled else { return }
+            if hasActivity != hasUncategorizedActivity {
+                withAnimation(.easeOut(duration: 0.2)) { hasUncategorizedActivity = hasActivity }
+            }
+        } catch {
+            // Keep the last known value; the next revision retries.
+        }
     }
 }
 
 private struct DashboardSidebar: View {
     @EnvironmentObject private var tracking: TrackingModel
     @EnvironmentObject private var navigation: DashboardNavigation
+    let hasUncategorizedActivity: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -57,6 +95,7 @@ private struct DashboardSidebar: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 SidebarItem(page: .today, shortcut: "1")
+                SidebarItem(page: .uncategorized, shortcut: "u", showsReviewDot: hasUncategorizedActivity)
             }
             .padding(.horizontal, 10)
 
@@ -94,6 +133,8 @@ private struct SidebarItem: View {
     @EnvironmentObject private var navigation: DashboardNavigation
     let page: DashboardPage
     let shortcut: KeyEquivalent
+    /// A small accent dot after the title: there is something on this page to review.
+    var showsReviewDot = false
     @State private var hovering = false
 
     private var isSelected: Bool { navigation.page == page }
@@ -102,7 +143,7 @@ private struct SidebarItem: View {
         Button {
             navigation.page = page
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: page.systemImage)
                     .font(.system(size: 12, weight: .medium))
                     .frame(width: 16)
@@ -110,8 +151,18 @@ private struct SidebarItem: View {
                 Text(page.title)
                     .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected ? Dash.textPrimary : Dash.textSecondary)
-                Spacer()
-                Text("⌘\(String(shortcut.character))")
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                if showsReviewDot {
+                    Circle()
+                        .fill(Dash.accent)
+                        .frame(width: 6, height: 6)
+                        .shadow(color: Dash.accent.opacity(0.6), radius: 3)
+                        .transition(.opacity)
+                        .accessibilityHidden(true)
+                }
+                Spacer(minLength: 0)
+                Text("⌘\(String(shortcut.character).uppercased())")
                     .font(DashFont.caption)
                     .foregroundStyle(Dash.textTertiary)
                     .opacity(hovering || isSelected ? 1 : 0)
@@ -128,6 +179,8 @@ private struct SidebarItem: View {
         .buttonStyle(.plain)
         .keyboardShortcut(shortcut, modifiers: .command)
         .onHover { hovering = $0 }
+        .help(showsReviewDot ? "Activity to review" : "")
+        .accessibilityValue(showsReviewDot ? "Activity to review" : "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

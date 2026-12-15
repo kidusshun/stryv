@@ -20,6 +20,7 @@ public struct ActivityCategory: Identifiable, Equatable, Codable, Sendable {
 
 public enum ActivityMatchField: String, CaseIterable, Codable, Sendable {
     case appName, bundleIdentifier, domain, windowTitle
+    case exactDomain, appBundleWithoutWebsite, appNameWithoutWebsite
 
     public var label: String {
         switch self {
@@ -27,13 +28,19 @@ public enum ActivityMatchField: String, CaseIterable, Codable, Sendable {
         case .bundleIdentifier: "Bundle identifier"
         case .domain: "Website domain"
         case .windowTitle: "Window title"
+        case .exactDomain: "Exact website"
+        case .appBundleWithoutWebsite: "App bundle outside websites"
+        case .appNameWithoutWebsite: "App name outside websites"
         }
     }
 
     public func normalizedPattern(_ value: String) -> String? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 255 else { return nil }
-        return self == .domain ? DomainRules.normalize(trimmed) : trimmed
+        switch self {
+        case .domain, .exactDomain: return DomainRules.normalize(trimmed)
+        default: return trimmed
+        }
     }
 
     public func matches(_ pattern: String, activity: ActivityIdentity) -> Bool {
@@ -46,6 +53,17 @@ public enum ActivityMatchField: String, CaseIterable, Codable, Sendable {
             activity.domain.map { DomainRules.matchingDomain(for: $0, in: [pattern]) != nil } ?? false
         case .windowTitle:
             activity.windowTitle?.localizedCaseInsensitiveContains(pattern) ?? false
+        case .exactDomain:
+            activity.domain.flatMap(DomainRules.normalize) == pattern
+        case .appBundleWithoutWebsite:
+            activity.domain.flatMap(DomainRules.normalize) == nil
+                && activity.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .caseInsensitiveCompare(pattern) == .orderedSame
+        case .appNameWithoutWebsite:
+            activity.domain.flatMap(DomainRules.normalize) == nil
+                && activity.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && activity.appName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .caseInsensitiveCompare(pattern) == .orderedSame
         }
     }
 }

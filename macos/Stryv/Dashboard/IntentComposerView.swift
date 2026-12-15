@@ -146,6 +146,9 @@ struct IntentComposerView: View {
         case .appName: "Final Cut Pro"
         case .bundleIdentifier: "com.apple.FinalCut"
         case .domain: "youtube.com"
+        case .exactDomain: "music.youtube.com"
+        case .appBundleWithoutWebsite: "com.apple.Safari"
+        case .appNameWithoutWebsite: "Safari"
         case .windowTitle: "Keyword in the title"
         }
     }
