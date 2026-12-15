@@ -1,0 +1,27 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.11765,0.11765,0.13333,1.00000",
+      "srgb:0.05490,0.05490,0.06275,1.00000"
+    ]
+  },
+  "groups": [
+    {
+      "name": "Timeline",
+      "layers": [
+        {
+          "name": "Activity blocks",
+          "image-name": "Timeline.png",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": ["macOS"]
+  }
+}

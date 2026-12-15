@@ -1,10 +1,16 @@
 # Stryv for macOS
 
-The native Swift/SwiftUI version of Stryv. Today it's a menu bar website blocker. Reports and
-the rest of the original Electron app (in the repo root) will move here over time.
+The native Swift/SwiftUI version of Stryv for macOS 14 and later. It tracks activity in the
+menu bar, shows reports in a separate dashboard, blocks websites and plays focus music.
 
 ## What it does
 
+- **Shows your day.** Open the dashboard from the menu bar to browse the daily calendar
+  and see how much time went to each category. Open an app or website to see its sessions
+  and available window titles. Close the dashboard to return to menu bar-only operation.
+- **Categorizes activity.** Settings includes editable starter categories and rules. The first
+  enabled rule that matches wins. Start a timed intent session from the dashboard or menu bar
+  to change how matching activity is categorized until the session ends.
 - **Blocks distracting websites for a set time.** You choose sites and a duration: type
   anything from `2m`, `45 min` or `1h 30m` to `1:30`, or tap a preset (1 minute to 24 hours).
   Once a block starts there is no stop button. Quitting Stryv, deleting the app, or
@@ -27,6 +33,18 @@ the rest of the original Electron app (in the repo root) will move here over tim
   once before any repeats.
 
 ## How it works
+
+Activity tracking runs in the menu bar app and uses workspace and Accessibility events.
+The local SQLite database lives at `~/Library/Application Support/Stryv/Tracking/activity.sqlite3`.
+Stryv stores app and window names and website domains. The dashboard is created and queries
+that data when opened. Tracking silently waits if Accessibility is unavailable.
+
+For browsers Stryv recognizes, private windows leave a gap in activity history. Stryv checks
+browser accessibility cues before collecting a visit. Zen and Firefox expose the history command
+even with the toolbar hidden. If Stryv cannot identify a window as regular browsing, it skips the
+visit. Tracking resumes with regular activity.
+
+The existing blocking helper has a separate role:
 
 ```
 Stryv.app (menu bar, runs as you)
@@ -65,9 +83,9 @@ What it doesn't stop: an admin can unload the daemon and edit `/etc/hosts` by ha
 | Path | What |
 |---|---|
 | `project.yml` | XcodeGen project definition (the `.xcodeproj` is generated, not committed) |
-| `StryvCore/` | Shared logic: block engine, hosts rendering, domain rules, XPC protocol, playlists and videos |
+| `StryvCore/` | Shared logic: activity classification, block engine, domain rules, XPC protocol, playlists and videos |
 | `StryvBlockd/` | Root daemon: XPC listener and event sources |
-| `Stryv/` | The app: menu bar popover, daemon client and installer, browser overlay, focus music |
+| `Stryv/` | The app: dashboard, activity tracker, menu bar popover, daemon client and installer, browser overlay, focus music |
 | `StryvCoreTests/` | Swift Testing tests for the engine (temporary files and fake clocks, no root) |
 | `Scripts/` | Build, test, development daemon, uninstall |
 
@@ -100,6 +118,11 @@ macos/Scripts/dev-daemon.sh stop
 
 Debug-only environment variables: `STRYV_SHOW_POPOVER=1` opens the popover on launch, and
 `STRYV_SNAPSHOT_PATH=/path.png` also saves a PNG of it.
+
+For a dashboard review with synthetic data, run the Debug app with
+`STRYV_DASHBOARD_DEMO=1`. This mode has no live tracking, blocker connection or YouTube
+player. Use `STRYV_DASHBOARD_PAGE=today|categories|rules` to select the opening page, or
+`STRYV_DASHBOARD_SNAPSHOT=/path/shot.png` to capture the calendar, settings and usage details.
 
 ### Logs and uninstall
 

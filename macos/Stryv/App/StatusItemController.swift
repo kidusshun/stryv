@@ -2,41 +2,38 @@ import AppKit
 import Combine
 import SwiftUI
 
-/// The menu bar icon and its popover. The popover's content is created once and kept.
+/// The menu bar icon and its popover. Left click opens the popover; right click opens a short
+/// menu. The popover's content, and the focus music player with it, is created the first time
+/// the popover opens and then kept, so music keeps playing after the popover closes.
 @MainActor
 final class StatusItemController: NSObject, NSPopoverDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private let model: BlockModel
     private let overlay: BlockedOverlayController
-    private let makeContent: () -> AnyView
+    private let tracking: TrackingModel
+    private let dashboard: DashboardWindowController
+    /// Created on first popover show. It loads the YouTube player, so it waits until needed.
+    private var player: FocusPlayer?
     private var cancellables: Set<AnyCancellable> = []
     private var outsideClickMonitor: Any?
     private var resignObserver: NSObjectProtocol?
 
-    init(model: BlockModel, player: FocusPlayer, overlay: BlockedOverlayController) {
+    init(model: BlockModel, overlay: BlockedOverlayController, tracking: TrackingModel, dashboard: DashboardWindowController) {
         self.model = model
         self.overlay = overlay
-        self.makeContent = {
-            AnyView(
-                MenuContentView()
-                    .environmentObject(model)
-                    .environmentObject(player)
-                    .environmentObject(overlay)
-            )
-        }
+        self.tracking = tracking
+        self.dashboard = dashboard
         super.init()
 
-        let hosting = NSHostingController(rootView: makeContent())
-        hosting.sizingOptions = [.preferredContentSize]
-        popover.contentViewController = hosting
         popover.behavior = .transient
         popover.animates = true
         popover.delegate = self
 
         if let button = statusItem.button {
             button.target = self
-            button.action = #selector(togglePopover)
+            button.action = #selector(statusItemClicked)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.imagePosition = .imageLeading
         }
 
@@ -52,12 +49,43 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         #endif
     }
 
-    @objc private func togglePopover() {
-        popover.isShown ? closePopover() : showPopover()
+    private func makeContent(player: FocusPlayer) -> AnyView {
+        let actions = DashboardActions(
+            open: { [weak self] page in self?.openDashboard(page: page) },
+            composeIntent: { [weak self] in self?.openDashboard(page: .today, composeIntent: true) }
+        )
+        return AnyView(
+            MenuContentView()
+                .environmentObject(model)
+                .environmentObject(player)
+                .environmentObject(overlay)
+                .environmentObject(tracking)
+                .environment(\.dashboardActions, actions)
+        )
+    }
+
+    /// Builds the popover's content and the music player on first use.
+    private func installContentIfNeeded() {
+        guard player == nil else { return }
+        let player = FocusPlayer()
+        self.player = player
+        let hosting = NSHostingController(rootView: makeContent(player: player))
+        hosting.sizingOptions = [.preferredContentSize]
+        popover.contentViewController = hosting
+    }
+
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
+            showMenu()
+        } else {
+            popover.isShown ? closePopover() : showPopover()
+        }
     }
 
     private func showPopover() {
         guard let button = statusItem.button else { return }
+        installContentIfNeeded()
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
@@ -90,6 +118,40 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         outsideClickMonitor = nil
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
+    }
+
+    private func openDashboard(page: DashboardPage?, composeIntent: Bool = false) {
+        closePopover()
+        dashboard.show(page: page, composeIntent: composeIntent)
+    }
+
+    // MARK: - Right-click menu
+
+    private func showMenu() {
+        closePopover()
+        let menu = NSMenu()
+        menu.addItem(item("Open Dashboard", symbol: "calendar") { [weak self] in self?.openDashboard(page: .today) })
+        if tracking.activeIntent != nil {
+            menu.addItem(item("End Intent Session", symbol: "stop.circle") { [weak self] in
+                Task { try? await self?.tracking.stopIntent() }
+            })
+        } else {
+            menu.addItem(item("Start Intent Session…", symbol: "scope") { [weak self] in
+                self?.openDashboard(page: .today, composeIntent: true)
+            })
+        }
+        menu.addItem(item("Categories and Rules…", symbol: "gearshape") { [weak self] in self?.openDashboard(page: .categories) })
+        menu.addItem(.separator())
+        menu.addItem(item("Quit Stryv", symbol: nil) { NSApp.terminate(nil) })
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    private func item(_ title: String, symbol: String?, action: @escaping () -> Void) -> NSMenuItem {
+        let item = ClosureMenuItem(title: title, action: action)
+        if let symbol { item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+        return item
     }
 
     private func updateButton() {
@@ -125,7 +187,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     }
 
     private func saveSnapshot(to path: String, appearance: NSAppearance.Name, suffix: String) {
-        let hostingView = NSHostingView(rootView: makeContent())
+        guard let player else { return }
+        let hostingView = NSHostingView(rootView: makeContent(player: player))
         let window = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 380, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: appearance)
         // Draw on the popover's material so the snapshot matches the real translucent popover.
@@ -157,4 +220,23 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         }
     }
     #endif
+}
+
+/// An NSMenuItem that runs a closure.
+private final class ClosureMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(title: String, action handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(run), keyEquivalent: "")
+        target = self
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func run() {
+        handler()
+    }
 }

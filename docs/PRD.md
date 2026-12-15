@@ -2,7 +2,9 @@
 
 ## 1. Product Summary
 
-Stryv is a private Windows desktop app for tracking how time is spent throughout the day. It records active applications, websites, window titles, idle time, focus blocks, distractions, and daily work patterns so the user can build disciplined, high-output work habits.
+Stryv is a private macOS menu bar app for tracking how time is spent throughout the day. It records active applications, websites, window titles, idle time, focus blocks, distractions, and daily work patterns so the user can build disciplined, high-output work habits. It also blocks distracting websites for a set time and plays focus music.
+
+Stryv started as a Windows Electron app. The native Swift/SwiftUI app in `macos/` is the active implementation.
 
 The app is personal-first. It should feel like an honest operating dashboard for one person, not a manager tool, employee tracker, or team analytics product.
 
@@ -21,15 +23,18 @@ The app is personal-first. It should feel like an honest operating dashboard for
 3. Billing, invoicing, payroll, or agency profitability features.
 4. Cloud sync in the first implementation.
 5. Mobile apps.
-6. Browser extension dependency for the first version, unless website-level tracking cannot be achieved reliably from window titles.
+6. Browser extensions. Stryv reads the browser's address bar and page URL through macOS Accessibility instead.
+7. Windows support. The Electron app was the Windows version; the Swift app is macOS only.
 
 ## 4. Target Platform
 
-- Primary platform: Windows.
-- Framework: Electron.
-- Local database: SQLite.
-- Background tracking: Electron main process plus native active-window detection.
-- UI: Electron renderer using a web frontend.
+- Platform: macOS 14 or later.
+- App: Swift and SwiftUI, with AppKit where SwiftUI has no equivalent. The menu bar popover is the main surface; a dashboard window opens from it for timelines and reports.
+- Local database: macOS SQLite, stored in `~/Library/Application Support/Stryv/Tracking/activity.sqlite3`.
+- Background tracking runs inside the menu bar app. Workspace and Accessibility events report app, window and browser changes. One idle deadline checks inactivity, and a temporary input monitor detects the return from idle. Report queries run on demand while the dashboard is open.
+- A root launch daemon (`com.stryv.blockd`) owns the protected hosts entries and keeps blocks enforced across app quits and restarts. The menu bar app communicates over XPC and keeps personal activity data in the user's account.
+- Tracking starts when macOS Accessibility is available. Stryv checks silently and opens the relevant settings pane only when requested. Tracking uses neither Screen Recording nor full browser URLs.
+- Classification and day totals live in `StryvCore` as unit-tested Swift.
 
 ## 5. Priority Levels
 
@@ -40,52 +45,62 @@ The app is personal-first. It should feel like an honest operating dashboard for
 
 ## 6. Feature Roadmap
 
-### Phase 1: App Foundation ✅
+### Already Built in the Swift App
 
-#### P0. Electron App Shell
+- **Website blocker.** Block a list of sites for a typed duration or preset (15 minutes to 8 hours, or the rest of the day). Once started, a block can't be stopped until it ends. A root daemon enforces it, and a native screen covers blocked pages in browsers.
+- **Launch at login.** A setting in the popover (Phase 9's autostart requirement).
+- **Focus music.** YouTube playlists, single videos and Shorts play in the menu bar through the youtube-nocookie embed, which works during a block. Native controls, a track list with resume, audio and video modes, and 144p video in audio mode to save data.
+
+### Native round one
+
+1. **Home.** A dark, on-demand dashboard with a daily activity calendar, day navigation and category totals.
+2. **Settings.** Edit starter categories and prioritized rules, and add custom ones. Rules can match website domains, bundle identifiers, app names or window titles. A rule edit affects future activity. Renaming or recoloring a category also updates the way its history is displayed. Deleting a category moves its history to Uncategorized and disables its associated rules so they can be reassigned.
+3. **Intent sessions.** Start and stop a timed category override from the dashboard. Apply it to all activity or to a specific match. Intent sessions take precedence over ordinary rules and leave breaks and website blocks alone.
+4. **Background activity.** Stryv remains in the menu bar when the dashboard closes. It records active app and window changes, enters Break after five minutes of inactivity or on lock, and suspends capture when the Mac sleeps or the login session becomes inactive.
+
+The phases below retain longer-term requirements. Round one is limited to the workflow above.
+
+### Phase 1: App Foundation
+
+#### P0. App Shell
 
 Requirements:
-- Create a Windows Electron desktop app named Stryv.
-- App opens to a dashboard window.
-- App has a persistent background process while running.
-- App supports minimize-to-tray.
-- App can be restored from the tray.
+- Stryv lives in the menu bar, with no Dock icon while only the popover is used.
+- The popover opens the dashboard and shows the blocker and music controls.
+- A dashboard window opens from the popover. While it is open, Stryv shows in the Dock and the app switcher.
+- Tracking keeps running when the popover and window are closed.
 - App stores user data locally.
 
 Acceptance Criteria:
-- Launching Stryv opens the main window.
-- Closing or minimizing can keep tracking active in the background.
-- The tray icon can reopen the dashboard.
+- Launching Stryv adds its menu bar icon and starts tracking.
+- Closing the dashboard window keeps tracking active.
+- The menu bar icon can reopen the dashboard.
 
 #### P0. Local Data Store
 
 Requirements:
 - Use SQLite for local storage.
-- Store activity sessions, raw tracking samples, categories, settings, and daily summaries.
+- Store activity sessions, categories, rules and tracking settings. Compute summaries from sessions when requested.
 - Database should be created automatically on first launch.
 - Data should remain available after app restart.
 
 Core Tables:
-- `activity_samples`
 - `activity_sessions`
-- `apps`
-- `categories`
-- `rules`
-- `daily_summaries`
-- `settings`
+- `tracking_preferences`
 
 Acceptance Criteria:
 - Activity data persists across restarts.
 - Database migrations can be applied safely as schema changes.
 
-### Phase 2: Automatic Activity Tracking ✅
+### Phase 2: Automatic Activity Tracking
 
 #### P0. Active App and Window Tracking
 
 Requirements:
-- Detect the currently focused Windows application.
-- Capture app name, executable path when available, window title, and timestamp.
-- Poll at a configurable interval, defaulting to 5 seconds.
+- Detect the frontmost macOS application and its focused window.
+- Capture app name, bundle identifier, window title, and timestamp.
+- For browsers, record the website by its domain, read from the page URL or address bar.
+- React to macOS app-switch and Accessibility title/tab-change notifications instead of polling.
 - Do not store duplicate data unnecessarily when nothing changes.
 
 Acceptance Criteria:
@@ -96,7 +111,7 @@ Acceptance Criteria:
 #### P0. Session Merging
 
 Requirements:
-- Convert raw samples into readable sessions.
+- Combine consecutive events with the same activity and category into one session.
 - A session starts when the active app/window changes.
 - A session ends when another app/window becomes active, the machine goes idle, or tracking stops.
 - Very short interruptions should be mergeable using a configurable grace period.
@@ -110,6 +125,7 @@ Acceptance Criteria:
 Requirements:
 - Detect when the user is away from the computer.
 - Default idle threshold: 5 minutes.
+- Locking the screen starts idle time. Sleeping the Mac suspends tracking until wake.
 - Mark idle time separately from active app usage.
 - Resume normal tracking when the user becomes active again.
 
@@ -117,7 +133,7 @@ Acceptance Criteria:
 - Leaving the computer does not inflate app usage totals.
 - Idle blocks are visible in the daily timeline.
 
-### Phase 3: Daily Dashboard ✅
+### Phase 3: Daily Dashboard
 
 #### P0. Today View
 
@@ -132,37 +148,23 @@ Acceptance Criteria:
 - User can open Stryv and immediately see where today's time has gone.
 - Totals update while the app is running.
 
-#### P1. App Detail View
+#### P1. App and Website Detail
 
 Requirements:
-- Selecting an app shows all sessions for that app.
-- Show total duration, first used, last used, and associated window titles.
-- Allow app category assignment.
+- Selecting an app or website in the daily report shows its sessions for that day.
+- Show total duration, first used, last used, and available window titles.
+- Group websites by domain across browsers. Browser app totals include their website sessions, while the calendar counts each session once.
+- Allow app category assignment through classification rules.
 
 Acceptance Criteria:
 - User can understand not only which app consumed time, but when and why.
 
-### Phase 4: Categories, Rules, and Intent Sessions ✅
+### Phase 4: Categories, Rules, and Intent Sessions
 
 #### P1. Activity Categories
 
 Requirements:
-- Support built-in operational categories:
-  - Focus Work
-  - Shallow Work
-  - Communication
-  - Meetings
-  - Planning
-  - Admin
-  - Learning
-  - Creative
-  - Break
-  - Idle
-  - Personal
-  - Entertainment
-  - Social
-  - Distraction
-  - Uncategorized
+- Start with Work, Creative, Learning, Communication, Personal, Entertainment, Break and Uncategorized.
 - Allow category colors.
 - Allow custom categories.
 - Categories should include behavior flags:
@@ -173,7 +175,7 @@ Requirements:
   - `is_distracting`
   - `idle_detection_exempt`
   - `distraction_blocker_enabled`
-- Category flags drive dashboard and report calculations, not only labels.
+- Category flags are planned for later report calculations.
 
 Acceptance Criteria:
 - App totals can be grouped by category.
@@ -183,7 +185,7 @@ Acceptance Criteria:
 #### P1. Automatic Classification Rules
 
 Requirements:
-- User can define rules based on app name, executable path, website text in title, or window title keywords.
+- User can define rules based on app name, bundle identifier, website domain, or window title keywords.
 - Rules assign categories automatically.
 - Rules inherit behavior from the assigned category.
 - Rules can be enabled, disabled, edited, and deleted.
@@ -274,6 +276,11 @@ Acceptance Criteria:
 
 #### P2. Weekly Report
 
+The first version adds a Week view to the calendar with daily screen-time bars, the week's
+total and daily average, and rankings by category or by app and website. It uses the Mac's
+calendar week. The current week's average includes the days through today. Breaks stay in
+the daily timeline and are excluded from screen time.
+
 Requirements:
 - Show trends across the last 7 days.
 - Include daily active time, focus time, distraction time, and start/end times.
@@ -358,8 +365,7 @@ Acceptance Criteria:
 #### P1. Autostart on Login
 
 Requirements:
-- Option to start Stryv when Windows starts.
-- Option to start minimized to tray.
+- Option to start Stryv at login (through `SMAppService`).
 
 Acceptance Criteria:
 - Tracking can begin automatically each day.
@@ -422,41 +428,35 @@ Acceptance Criteria:
 #### P3. Website-Level Tracking
 
 Requirements:
-- Improve website detection beyond browser window titles if needed.
-- Consider a browser extension only if Electron/window-title tracking is insufficient.
+- Track websites by domain from the browser's URL, not by guessing from window titles.
+- Support the browsers the blocker supports: Safari, Chrome, Arc, Brave, Edge, Firefox, Zen, Opera, Vivaldi and others.
 
 Acceptance Criteria:
 - Web usage can be categorized accurately enough for personal productivity analysis.
 
-## 7. Suggested Implementation Order
+## 7. Implementation Order for the Swift App
 
-1. Electron shell, tray behavior, and SQLite setup.
-2. Active app/window polling.
-3. Session merging and idle detection.
-4. Today dashboard with timeline and app totals.
-5. Category system.
-6. Rule-based automatic classification.
-7. Focus time, distraction time, and context switch metrics.
-8. Daily report.
-9. Privacy exclusions and pause tracking.
-10. Autostart on login.
-11. Weekly report and historical filtering.
-12. Daily goals and break awareness.
-13. Manual corrections.
-14. Export/delete data controls.
-15. Notifications and global shortcuts.
-16. Calendar integration and enhanced website tracking.
+1. Round one dashboard, tracker, local storage, categories, rules and intent sessions.
+2. App and website detail, then tracking exclusions.
+3. Category behavior for focused work, distraction and idle exemptions.
+4. Connect tracking to the blocker (for example, count a block as focus time).
+5. Focus time, distraction time, and context switch metrics.
+6. Daily report.
+7. Weekly report and historical filtering.
+8. Daily goals and break awareness.
+9. Manual corrections.
+10. Export/delete data controls.
+11. Notifications and global shortcuts.
+12. Calendar integration.
 
-## 8. Recommended First Technical Stack
+## 8. Technical Stack
 
-- Electron for the desktop runtime.
-- Vite for frontend development.
-- React for dashboard UI.
-- TypeScript for maintainability.
-- SQLite for local data.
-- `better-sqlite3` or equivalent for database access.
-- `active-win` or equivalent for active window detection.
-- Electron Builder for packaging.
+- Swift and SwiftUI, with AppKit for the menu bar, popover and overlay windows.
+- XcodeGen project (`macos/project.yml`), built with `macos/Scripts/build.sh`.
+- `StryvCore` static library for shared, testable logic; Swift Testing for unit tests.
+- macOS SQLite for local data, with no added runtime database dependency.
+- `NSWorkspace` and Accessibility (`AXObserver`) for activity tracking.
+- `SMAppService` for launch at login.
 
 ## 9. Key Product Principles
 
