@@ -335,11 +335,11 @@ struct CalendarHomeView: View {
         if let itemID = navigation.weekItemID {
             if let categoryID {
                 let items = week.usage.topItems(in: categoryID, limit: .max)
-                return items.first { $0.id == itemID }.map { .item($0, category: category, color: category?.color ?? $0.category.color) }
+                return items.first { $0.id == itemID }.map { .item($0, category: category, tone: category?.tone ?? $0.category.tone) }
             }
             // Drawn in the color its row and slice have in Apps & Sites.
             guard let rank = week.usage.combined.firstIndex(where: { $0.id == itemID }) else { return nil }
-            return .item(week.usage.combined[rank], category: nil, color: DailyReportPanel.keyColor(at: rank))
+            return .item(week.usage.combined[rank], category: nil, tone: DailyReportPanel.keyTone(at: rank))
         }
         return category.map { .category($0) }
     }

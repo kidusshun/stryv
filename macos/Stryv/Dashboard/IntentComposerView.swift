@@ -233,7 +233,7 @@ struct CategoryPicker: View {
                     Label {
                         Text(category.name)
                     } icon: {
-                        Image(nsImage: Self.swatchImage(category.colorHex))
+                        Image(nsImage: Self.swatchImage(category.tone))
                     }
                 }
             }
@@ -264,10 +264,10 @@ struct CategoryPicker: View {
     }
 
     /// Menus render SwiftUI shapes poorly; a small bitmap swatch shows the color reliably.
-    static func swatchImage(_ hex: String) -> NSImage {
+    static func swatchImage(_ tone: CategoryTone) -> NSImage {
         let size = NSSize(width: 12, height: 12)
         let image = NSImage(size: size, flipped: false) { rect in
-            NSColor(Color(activityHex: hex)).setFill()
+            NSColor(tone.base).setFill()
             NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 3, yRadius: 3).fill()
             return true
         }

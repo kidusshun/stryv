@@ -217,17 +217,18 @@ private struct TimelineBlockView: View {
         return !block.contains(focusedCategoryID)
     }
 
-    /// The block's category color. A mixed block takes the focused category's color while
+    /// The block's category tone. A mixed block takes the focused category's tone while
     /// that category is highlighted, so its share reads as part of the filter.
-    private var tint: Color {
+    private var tint: CategoryTone {
         if let focusedCategoryID, let part = block.composition.first(where: { $0.category.id == focusedCategoryID }) {
-            return part.category.color
+            return part.category.tone
         }
-        return block.category.color
+        return block.category.tone
     }
 
     var body: some View {
-        let color = tint
+        let tone = tint
+        let color = tone.base
         let corner = min(6, height / 2)
         Button(action: action) {
             HStack(spacing: 0) {
@@ -241,7 +242,7 @@ private struct TimelineBlockView: View {
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(color.opacity(fillOpacity))
+            .background(CategoryWash(tone: tone, opacity: fillOpacity))
             .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
             .overlay {
                 if isSelected {

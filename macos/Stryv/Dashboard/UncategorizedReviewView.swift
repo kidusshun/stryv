@@ -525,7 +525,7 @@ private struct ReviewRow: View {
                     Label {
                         Text(category.name)
                     } icon: {
-                        Image(nsImage: CategoryPicker.swatchImage(category.colorHex))
+                        Image(nsImage: CategoryPicker.swatchImage(category.tone))
                     }
                 }
             }

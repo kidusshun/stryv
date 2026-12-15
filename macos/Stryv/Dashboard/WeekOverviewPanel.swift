@@ -4,9 +4,9 @@ import StryvCore
 /// What the week chart shows on its own instead of every category stacked.
 enum WeekChartFocus {
     case category(ActivityCategory)
-    /// An app or website, within one category when `category` is set, drawn in `color`: its
-    /// category's, or its key color in the Apps & Sites ranking.
-    case item(ActivityUsage, category: ActivityCategory?, color: Color)
+    /// An app or website, within one category when `category` is set, drawn in `tone`: its
+    /// category's, or its key tone in the Apps & Sites ranking.
+    case item(ActivityUsage, category: ActivityCategory?, tone: CategoryTone)
 
     var name: String {
         switch self {
@@ -15,12 +15,14 @@ enum WeekChartFocus {
         }
     }
 
-    var color: Color {
+    var tone: CategoryTone {
         switch self {
-        case .category(let category): category.color
-        case .item(_, _, let color): color
+        case .category(let category): category.tone
+        case .item(_, _, let tone): tone
         }
     }
+
+    var color: Color { tone.base }
 
     /// "Work", "github.com", or "github.com in Work".
     var title: String {
@@ -37,8 +39,9 @@ private struct WeekColumn: Identifiable {
     struct Segment: Identifiable {
         let id: String
         let name: String
-        let color: Color
+        let tone: CategoryTone
         let seconds: TimeInterval
+        var color: Color { tone.base }
     }
 
     let date: Date
@@ -107,14 +110,14 @@ struct WeekOverviewPanel: View {
                 segments = order.compactMap { category in
                     guard let seconds = day.totals.first(where: { $0.category.id == category.id })?.seconds,
                           seconds > 0 else { return nil }
-                    return .init(id: category.id, name: category.name, color: category.color, seconds: seconds)
+                    return .init(id: category.id, name: category.name, tone: category.tone, seconds: seconds)
                 }
             case .category(let category):
                 let seconds = day.totals.first { $0.category.id == category.id }?.seconds ?? 0
-                segments = seconds > 0 ? [.init(id: category.id, name: category.name, color: category.color, seconds: seconds)] : []
+                segments = seconds > 0 ? [.init(id: category.id, name: category.name, tone: category.tone, seconds: seconds)] : []
             case .item(let item, _, _):
                 let seconds = Self.seconds(of: item, on: day.date, calendar: calendar)
-                segments = seconds > 0 ? [.init(id: "item", name: item.name, color: focus?.color ?? Dash.accent, seconds: seconds)] : []
+                segments = seconds > 0 ? [.init(id: "item", name: item.name, tone: focus?.tone ?? CategoryPalette.coral, seconds: seconds)] : []
             }
             return WeekColumn(
                 date: day.date, isToday: day.date == today, isFuture: day.date > today,
@@ -547,8 +550,9 @@ private struct WeekBar: View {
     private var stack: some View {
         VStack(spacing: Self.gap) {
             ForEach(column.segments.reversed()) { segment in
+                // Solid at the core so stacked days compare cleanly, with a quiet top-lit depth.
                 Rectangle()
-                    .fill(segment.color)
+                    .fill(segment.tone.sheen)
                     .frame(height: height(for: segment.seconds))
             }
         }

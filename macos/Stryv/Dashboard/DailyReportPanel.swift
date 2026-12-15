@@ -84,18 +84,15 @@ struct DailyReportPanel: View {
     /// The donut's hole, as a share of its radius.
     private static let innerRatio: CGFloat = 0.7
     /// Apps and websites drawn as their own slices, one per color. The rest share one "Other" slice.
-    private static let sliceLimit = sliceColors.count
-    /// Slice colors for the largest apps and websites, distinct from one another on the dark canvas.
-    static let sliceColors: [Color] = [
-        Color(hex: 0x7C8CFF), Color(hex: 0x4CC3D9), Color(hex: 0x5BC88A),
-        Color(hex: 0xF2B35B), Color(hex: 0xE26D9A), Color(hex: 0xB48CFF),
-    ]
-    static let otherColor = Color(hex: 0x5E6470)
+    private static let sliceLimit = CategoryPalette.rankTones.count
 
-    /// An app or website's color in the Apps & Sites donut and rows, by its rank.
-    static func keyColor(at index: Int) -> Color {
-        sliceColors.indices.contains(index) ? sliceColors[index] : otherColor
+    /// An app or website's tone in the Apps & Sites donut and rows, by its rank.
+    static func keyTone(at index: Int) -> CategoryTone {
+        let tones = CategoryPalette.rankTones
+        return tones.indices.contains(index) ? tones[index] : CategoryPalette.otherTone
     }
+
+    static func keyColor(at index: Int) -> Color { keyTone(at: index).base }
 
     private var isWeek: Bool { report?.scope == .week }
 
@@ -180,7 +177,8 @@ struct DailyReportPanel: View {
         let key: SliceKey
         let name: String
         let seconds: TimeInterval
-        let color: Color
+        let tone: CategoryTone
+        var color: Color { tone.base }
         var id: SliceKey { key }
 
         /// Set for a category slice, so it can follow the highlight.
@@ -194,16 +192,16 @@ struct DailyReportPanel: View {
         switch mode {
         case .categories:
             return report.activeTotals.map {
-                Slice(key: .category($0.category.id), name: $0.category.name, seconds: $0.seconds, color: $0.category.color)
+                Slice(key: .category($0.category.id), name: $0.category.name, seconds: $0.seconds, tone: $0.category.tone)
             }
         case .appsAndSites:
             let items = report.usage.combined
             var slices = items.prefix(Self.sliceLimit).enumerated().map { index, item in
-                Slice(key: .item(index), name: item.name, seconds: item.seconds, color: keyColor(at: index))
+                Slice(key: .item(index), name: item.name, seconds: item.seconds, tone: Self.keyTone(at: index))
             }
             let rest = items.dropFirst(Self.sliceLimit).reduce(0) { $0 + $1.seconds }
             if rest > 0 {
-                slices.append(Slice(key: .other, name: "Other", seconds: rest, color: Self.otherColor))
+                slices.append(Slice(key: .other, name: "Other", seconds: rest, tone: CategoryPalette.otherTone))
             }
             return slices
         }
@@ -255,7 +253,14 @@ struct DailyReportPanel: View {
             }
             .chartLegend(.hidden)
             .chartBackground { _ in center(report, hovered: hovered) }
-            .chartOverlay { proxy in pointerTracker(proxy, slices: slices) }
+            .chartOverlay { proxy in
+                ZStack {
+                    ringSheen(proxy)
+                    pointerTracker(proxy, slices: slices)
+                }
+            }
+            // One soft halo in the leading slice's tone, the panel's only bloom.
+            .background { if let lead = slices.first?.tone { CategoryBloom(tone: lead, opacity: 0.17).frame(width: 270, height: 270) } }
             .accessibilityElement()
             .accessibilityLabel(mode == .categories ? "Screen time by category" : "Screen time by app and website")
             .accessibilityValue(
@@ -279,6 +284,35 @@ struct DailyReportPanel: View {
             }
             .accessibilityElement(children: .combine)
         }
+    }
+
+    /// One light across the whole ring: a lift at the top left, depth toward the bottom right.
+    /// Slices keep their solid colors, so they still match their rows.
+    private func ringSheen(_ proxy: ChartProxy) -> some View {
+        GeometryReader { geometry in
+            let ring = DonutRing(
+                plot: proxy.plotFrame.map { geometry[$0] } ?? CGRect(origin: .zero, size: geometry.size),
+                innerRatio: Self.innerRatio
+            )
+            let width = ring.outerRadius - ring.innerRadius
+            Circle()
+                .stroke(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .white.opacity(0.5), location: 0),
+                            .init(color: .white.opacity(0), location: 0.5),
+                            .init(color: .black.opacity(0.45), location: 1),
+                        ],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    ),
+                    lineWidth: width
+                )
+                .frame(width: ring.innerRadius * 2 + width, height: ring.innerRadius * 2 + width)
+                .position(ring.center)
+                .blendMode(.softLight)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     /// A hovered slice stands out on its own. Otherwise the timeline's category highlight shows.

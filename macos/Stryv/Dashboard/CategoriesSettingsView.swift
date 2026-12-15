@@ -53,7 +53,7 @@ struct CategoriesSettingsView: View {
                 }
 
                 if isAdding {
-                    NewCategoryRow(usedColors: tracking.categories.map(\.colorHex)) { name, hex in
+                    NewCategoryRow(usedColors: tracking.categories.map(\.tone.hex)) { name, hex in
                         try await tracking.saveCategory(name: name, colorHex: hex)
                         isAdding = false
                     } cancel: {
@@ -114,19 +114,19 @@ private struct CategoryRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
+            // The color as it's actually drawn, which for older default colors is their curated tone.
+            let tone = category.tone
             Button {
                 showsColors.toggle()
             } label: {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(category.color)
-                    .frame(width: 24, height: 24)
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.white.opacity(0.15)))
+                CategoryToneChip(tone: tone, size: 24)
             }
             .buttonStyle(.plain)
             .help("Change color")
             .accessibilityLabel("Color for \(category.name)")
+            .accessibilityValue(tone.name)
             .popover(isPresented: $showsColors, arrowEdge: .bottom) {
-                ColorChooser(selected: category.colorHex) { hex in
+                ColorChooser(selected: tone.hex) { hex in
                     save(name: category.name, hex: hex)
                 }
                 .preferredColorScheme(.dark)
@@ -195,7 +195,9 @@ private struct CategoryRow: View {
             return
         }
         guard trimmed != category.name else { return }
-        save(name: trimmed, hex: category.colorHex)
+        // Keep the color as shown: an older default color is saved as its curated tone, so a
+        // rename never changes how the category looks.
+        save(name: trimmed, hex: category.tone.hex)
     }
 
     private func save(name: String, hex: String) {
@@ -225,10 +227,7 @@ private struct NewCategoryRow: View {
         DashPanel(padding: 14) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color(activityHex: hex))
-                        .frame(width: 24, height: 24)
-                        .accessibilityHidden(true)
+                    CategoryToneChip(tone: CategoryPalette.tone(hex: hex), size: 24)
                     DashField(placeholder: "Category name, like Writing", text: $name, onSubmit: submit)
                         .focused($focused)
                     Button("Cancel", action: cancel)
@@ -247,8 +246,8 @@ private struct NewCategoryRow: View {
             }
         }
         .onAppear {
-            hex = Dash.categorySwatches.first { swatch in !usedColors.contains { $0.caseInsensitiveCompare(swatch) == .orderedSame } }
-                ?? Dash.categorySwatches[0]
+            let used = Set(usedColors.map(CategoryPalette.normalized))
+            hex = (CategoryPalette.swatches.first { !used.contains($0.hex) } ?? CategoryPalette.swatches[0]).hex
             focused = true
         }
     }
@@ -264,7 +263,8 @@ private struct NewCategoryRow: View {
     }
 }
 
-/// Swatches tuned for the dark canvas, plus the system color panel for anything else.
+/// The curated tones, plus the system color panel for anything else. `selected` is the
+/// effective color ("#RRGGBB"), so a curated tone shows as chosen.
 struct ColorChooser: View {
     let selected: String
     var showsCustom = true
@@ -276,20 +276,19 @@ struct ColorChooser: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                ForEach(Dash.categorySwatches, id: \.self) { swatch in
-                    let isSelected = swatch.caseInsensitiveCompare(selected) == .orderedSame
+                ForEach(CategoryPalette.swatches, id: \.hex) { swatch in
+                    let isSelected = swatch.hex == CategoryPalette.normalized(selected)
                     Button {
-                        choose(swatch)
+                        choose(swatch.hex)
                     } label: {
-                        Circle()
-                            .fill(Color(activityHex: swatch))
-                            .frame(width: 20, height: 20)
-                            .overlay(Circle().strokeBorder(Color.white.opacity(isSelected ? 0.95 : 0), lineWidth: 2))
+                        CategoryToneChip(tone: swatch, size: 20, circle: true)
                             .padding(2)
+                            .overlay(Circle().strokeBorder(Color.white.opacity(isSelected ? 0.95 : 0), lineWidth: 1.5))
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Color \(swatch)")
+                    .help(swatch.name)
+                    .accessibilityLabel(swatch.name)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
                 if showsCustom {
@@ -303,6 +302,6 @@ struct ColorChooser: View {
             }
         }
         .padding(inline ? 0 : 12)
-        .onAppear { custom = Color(activityHex: selected) }
+        .onAppear { custom = CategoryPalette.tone(hex: selected).base }
     }
 }

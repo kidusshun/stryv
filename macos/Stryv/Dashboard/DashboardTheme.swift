@@ -3,7 +3,7 @@ import SwiftUI
 import StryvCore
 
 /// The dashboard's dark palette. Warm near-black surfaces, quiet white hairlines, and
-/// Stryv's ember for the one strong action. Category colors come from the data.
+/// Stryv's ember for the one strong action. Category colors come from `CategoryPalette`.
 enum Dash {
     static let canvas = Color(hex: 0x0E0E10)
     static let sidebar = Color(hex: 0x121214)
@@ -24,12 +24,6 @@ enum Dash {
 
     static let corner: CGFloat = 12
     static let nsCanvas = NSColor(srgbRed: 14 / 255, green: 14 / 255, blue: 16 / 255, alpha: 1)
-
-    /// Colors offered when adding a category. Tuned to read on the dark canvas.
-    static let categorySwatches = [
-        "#7C8CFF", "#5BC88A", "#F2B35B", "#E8581A", "#E26D9A",
-        "#4CC3D9", "#B48CFF", "#9AA4B2", "#D6CF5B", "#FF8A65",
-    ]
 }
 
 enum DashFont {
@@ -45,19 +39,9 @@ enum DashFont {
     static let mono = Font.system(size: 11, weight: .medium).monospacedDigit()
 }
 
-// MARK: - Colors from hex strings
+// MARK: - Colors to hex strings
 
 extension Color {
-    /// Parses "#RRGGBB" or "RRGGBB". Falls back to a neutral gray.
-    init(activityHex hex: String) {
-        let cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "#", with: "")
-        guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else {
-            self = Color(hex: 0x9AA4B2)
-            return
-        }
-        self = Color(hex: value)
-    }
-
     /// "#RRGGBB" in sRGB, for saving a picked color.
     var activityHex: String {
         let ns = NSColor(self).usingColorSpace(.sRGB) ?? NSColor.gray
@@ -66,10 +50,6 @@ extension Color {
         let b = Int((ns.blueComponent * 255).rounded())
         return String(format: "#%02X%02X%02X", max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
     }
-}
-
-extension ActivityCategory {
-    var color: Color { Color(activityHex: colorHex) }
 }
 
 // MARK: - Formatting
