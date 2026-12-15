@@ -39,6 +39,11 @@ The local SQLite database lives at `~/Library/Application Support/Stryv/Tracking
 Stryv stores app and window names and website domains. The dashboard is created and queries
 that data when opened. Tracking silently waits if Accessibility is unavailable.
 
+For browsers Stryv recognizes, private windows leave a gap in activity history. Stryv checks
+browser accessibility cues before collecting a visit. Zen and Firefox expose the history command
+even with the toolbar hidden. If Stryv cannot identify a window as regular browsing, it skips the
+visit. Tracking resumes with regular activity.
+
 The existing blocking helper has a separate role:
 
 ```

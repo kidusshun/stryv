@@ -72,7 +72,7 @@ final class TrackingModel: ObservableObject {
             preferences.intent = nil
             activeIntent = nil
         }
-        foreground.onChange = { [weak self] identity in self?.transition(to: identity, at: Date()) }
+        foreground.onChange = { [weak self] identity, time in self?.transition(to: identity, at: time) }
         presence.onChange = { [weak self] state in self?.presenceChanged(state) }
         presence.start()
         watchPermissionChange(.init("com.apple.accessibility.api"), in: DistributedNotificationCenter.default())
@@ -520,8 +520,9 @@ final class TrackingModel: ObservableObject {
         case .active:
             foreground.start()
         case .idle:
+            let isBrowserExcluded = foreground.isBrowserExcluded
             foreground.stop()
-            transition(to: .idle, at: Date())
+            transition(to: isBrowserExcluded ? nil : .idle, at: Date())
         case .suspended:
             foreground.stop()
             transition(to: nil, at: Date())
