@@ -36,34 +36,42 @@ struct RuleDraft: Identifiable {
 }
 
 /// Rules, in priority order. The first rule that matches wins; new rules start at the top.
-/// Reorder by dragging, with the row menu, or with VoiceOver's actions.
+/// Reorder by dragging, with the row menu, or with VoiceOver's actions. A search narrows the
+/// list by name, pattern, or category; each rule keeps its place in the full order.
 struct RulesSettingsView: View {
     @EnvironmentObject private var tracking: TrackingModel
     @State private var draft: RuleDraft?
     @State private var error: String?
     @State private var dropTargetID: String?
     @State private var pendingDelete: ActivityRule?
+    @State private var query = ""
+    @FocusState private var searchFocused: Bool
+
+    private var isSearching: Bool { !RuleSearch.terms(query).isEmpty }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                SettingsPageHeader(
-                    title: "Rules",
-                    subtitle: "Rules sort activity into categories, checked top to bottom. The first match wins, and new rules start at the top. Drag to reorder."
-                ) {
-                    Button {
-                        draft = .blank(categoryID: tracking.categories.first(where: { !$0.isSystem })?.id ?? tracking.categories.first?.id ?? "")
-                    } label: {
-                        Label("New rule", systemImage: "plus")
+            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                VStack(alignment: .leading, spacing: 20) {
+                    SettingsPageHeader(
+                        title: "Rules",
+                        subtitle: "Rules sort activity into categories, checked top to bottom. The first match wins, and new rules start at the top. Drag to reorder."
+                    ) {
+                        Button {
+                            draft = .blank(categoryID: tracking.categories.first(where: { !$0.isSystem })?.id ?? tracking.categories.first?.id ?? "")
+                        } label: {
+                            Label("New rule", systemImage: "plus")
+                        }
+                        .buttonStyle(DashButtonStyle(kind: .primary))
+                        .keyboardShortcut("n", modifiers: .command)
+                        .disabled(tracking.categories.isEmpty)
                     }
-                    .buttonStyle(DashButtonStyle(kind: .primary))
-                    .keyboardShortcut("n", modifiers: .command)
-                    .disabled(tracking.categories.isEmpty)
-                }
 
-                if let error {
-                    DashErrorBanner(message: error) { self.error = nil }
+                    if let error {
+                        DashErrorBanner(message: error) { self.error = nil }
+                    }
                 }
+                .padding(.bottom, tracking.rules.isEmpty ? 20 : 8)
 
                 if tracking.rules.isEmpty {
                     DashPanel {
@@ -77,7 +85,12 @@ struct RulesSettingsView: View {
                         }
                     }
                 } else {
-                    rulesList
+                    // The search stays pinned above a long list as it scrolls.
+                    Section {
+                        rulesList
+                    } header: {
+                        searchBar
+                    }
                 }
             }
             .padding(.horizontal, 28)
@@ -85,6 +98,28 @@ struct RulesSettingsView: View {
             .padding(.bottom, 28)
             .frame(maxWidth: 880, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background {
+            // ⌘F searches without a visible button; Esc clears a search from anywhere on the page.
+            Group {
+                Button("Search rules") { searchFocused = true }
+                    .keyboardShortcut("f", modifiers: .command)
+                if !query.isEmpty {
+                    Button("Clear search", action: clearSearch)
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        // A rule just added or edited that the search would hide clears the search, so it shows.
+        .onChange(of: tracking.rules) { old, new in
+            guard isSearching else { return }
+            let before = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let hidden = new.contains { rule in before[rule.id] != rule && !matches(rule) }
+            if hidden { query = "" }
         }
         .sheet(item: $draft) { draft in
             RuleEditorView(draft: draft)
@@ -102,8 +137,45 @@ struct RulesSettingsView: View {
         }
     }
 
+    // MARK: Search
+
+    private func category(for rule: ActivityRule) -> ActivityCategory? {
+        tracking.categories.first { $0.id == rule.categoryID }
+    }
+
+    private func matches(_ rule: ActivityRule) -> Bool {
+        RuleSearch.matches(rule, categoryName: category(for: rule)?.name, query: query)
+    }
+
+    private func clearSearch() {
+        query = ""
+    }
+
+    /// The search well, pinned over the canvas so rows scroll beneath it.
+    private var searchBar: some View {
+        let total = tracking.rules.count
+        let matchCount = isSearching ? tracking.rules.filter(matches).count : total
+        return HStack(spacing: 12) {
+            RuleSearchField(query: $query, focused: $searchFocused, matchCount: matchCount, totalCount: total)
+                .frame(maxWidth: 300)
+            Spacer(minLength: 8)
+            Text(isSearching ? "Numbers show each rule's place in the full order" : (total == 1 ? "1 rule" : "\(total) rules"))
+                .font(DashFont.caption.monospacedDigit())
+                .foregroundStyle(Dash.textTertiary)
+                .lineLimit(1)
+        }
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Dash.canvas)
+    }
+
+    // MARK: List
+
     private var rulesList: some View {
         let rules = tracking.rules
+        let canReorderByDrag = !isSearching
+        // Each rule keeps its global position, so a filtered row's number is its real priority.
+        let shown = Array(rules.enumerated()).filter { !isSearching || matches($0.element) }
         return VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Text("Priority").frame(width: 62, alignment: .leading)
@@ -120,14 +192,20 @@ struct RulesSettingsView: View {
 
             DashHairline()
 
-            ForEach(Array(rules.enumerated()), id: \.element.id) { index, rule in
-                if index > 0 { DashHairline().padding(.leading, 14) }
+            if shown.isEmpty {
+                noMatches
+            }
+
+            ForEach(Array(shown.enumerated()), id: \.element.element.id) { row, entry in
+                let (index, rule) = entry
+                if row > 0 { DashHairline().padding(.leading, 14) }
                 RuleRow(
                     rule: rule,
                     position: index + 1,
                     count: rules.count,
-                    category: tracking.categories.first { $0.id == rule.categoryID },
-                    isDropTarget: dropTargetID == rule.id,
+                    category: category(for: rule),
+                    isDropTarget: canReorderByDrag && dropTargetID == rule.id,
+                    canDrag: canReorderByDrag,
                     edit: { draft = .editing(rule) },
                     toggle: { enabled in
                         run {
@@ -137,6 +215,66 @@ struct RulesSettingsView: View {
                     move: { offset in run { try await tracking.moveRule(id: rule.id, offset: offset) } },
                     delete: { pendingDelete = rule }
                 )
+                .modifier(RuleReorderDrag(rule: rule, isEnabled: canReorderByDrag, rules: rules, dropTargetID: $dropTargetID, run: run))
+            }
+
+            if isSearching, !shown.isEmpty {
+                DashHairline()
+                Text("Drag to reorder is off while searching. Use a rule's menu to move it, or clear the search to drag.")
+                    .font(DashFont.caption)
+                    .foregroundStyle(Dash.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .background(RoundedRectangle(cornerRadius: Dash.corner, style: .continuous).fill(Dash.surface))
+        .overlay(RoundedRectangle(cornerRadius: Dash.corner, style: .continuous).strokeBorder(Dash.hairline))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(isSearching ? "Rules matching \(RuleSearch.trimmed(query))" : "Rules")
+    }
+
+    private var noMatches: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("No matching rules")
+                .font(DashFont.bodyStrong)
+            Text("No rule name, pattern, or category matches “\(RuleSearch.trimmed(query))”. Disabled rules are searched too.")
+                .font(DashFont.body)
+                .foregroundStyle(Dash.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Clear search") {
+                clearSearch()
+                searchFocused = true
+            }
+            .buttonStyle(DashButtonStyle(compact: true))
+            .padding(.top, 4)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func run(_ work: @escaping () async throws -> Void) {
+        Task {
+            do { try await work() } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+/// Drag a rule onto another to take its place. Only offered over the full list: in a filtered
+/// list the rows around a drop aren't its real neighbors, so where it lands would be a guess.
+private struct RuleReorderDrag: ViewModifier {
+    let rule: ActivityRule
+    let isEnabled: Bool
+    let rules: [ActivityRule]
+    @Binding var dropTargetID: String?
+    let run: (@escaping () async throws -> Void) -> Void
+    @EnvironmentObject private var tracking: TrackingModel
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content
                 .draggable(rule.id) {
                     RuleDragPreview(rule: rule)
                 }
@@ -149,15 +287,89 @@ struct RulesSettingsView: View {
                 } isTargeted: { targeted in
                     if targeted { dropTargetID = rule.id } else if dropTargetID == rule.id { dropTargetID = nil }
                 }
-            }
+        } else {
+            content
         }
-        .background(RoundedRectangle(cornerRadius: Dash.corner, style: .continuous).fill(Dash.surface))
-        .overlay(RoundedRectangle(cornerRadius: Dash.corner, style: .continuous).strokeBorder(Dash.hairline))
+    }
+}
+
+/// Finds rules by what a person would type: their name, the app, site, bundle ID or title they
+/// match, or their category. Ignores case and accents. Every word typed must match somewhere.
+enum RuleSearch {
+    static func trimmed(_ query: String) -> String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func run(_ work: @escaping () async throws -> Void) {
-        Task {
-            do { try await work() } catch { self.error = error.localizedDescription }
+    static func terms(_ query: String) -> [String] {
+        query.split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    static func matches(_ rule: ActivityRule, categoryName: String?, query: String) -> Bool {
+        let fields = [rule.name, rule.pattern, categoryName ?? ""]
+        return terms(query).allSatisfy { term in
+            if fields.contains(where: { contains($0, term) }) { return true }
+            // A pasted address ("https://www.github.com/pulls") finds the site's rule.
+            guard term.contains("."), let host = DomainRules.normalize(term), host != term.lowercased() else { return false }
+            return contains(rule.pattern, host)
+        }
+    }
+
+    private static func contains(_ text: String, _ term: String) -> Bool {
+        text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
+    }
+}
+
+/// A compact search well in the dashboard's style. Shows how many rules match while
+/// searching, and clears with its button or Escape.
+private struct RuleSearchField: View {
+    @Binding var query: String
+    var focused: FocusState<Bool>.Binding
+    let matchCount: Int
+    let totalCount: Int
+
+    private var isSearching: Bool { !RuleSearch.terms(query).isEmpty }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(focused.wrappedValue || isSearching ? Dash.textSecondary : Dash.textTertiary)
+                .accessibilityHidden(true)
+            TextField("Search rules", text: $query)
+                .textFieldStyle(.plain)
+                .font(DashFont.body)
+                .foregroundStyle(Dash.textPrimary)
+                .focused(focused)
+                .onExitCommand { query = "" }
+                .accessibilityLabel("Search rules")
+                .accessibilityHint("Filters rules by name, pattern, or category as you type")
+            if isSearching {
+                Text("\(matchCount) of \(totalCount)")
+                    .font(DashFont.caption.monospacedDigit())
+                    .foregroundStyle(matchCount == 0 ? Dash.textTertiary : Dash.textSecondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .accessibilityLabel(matchCount == 1 ? "1 matching rule" : "\(matchCount) matching rules")
+            }
+            if !query.isEmpty {
+                DashIconButton(systemImage: "xmark.circle.fill", label: "Clear search", size: 18) {
+                    query = ""
+                    focused.wrappedValue = true
+                }
+            }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, query.isEmpty ? 10 : 4)
+        .frame(height: 30)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Dash.field))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(focused.wrappedValue ? Dash.accent.opacity(0.5) : Dash.hairline)
+        )
+        .help("Search by rule name, app, site, bundle ID, title, or category (⌘F)")
+        .onChange(of: matchCount) { _, count in
+            guard isSearching else { return }
+            AccessibilityNotification.Announcement(count == 1 ? "1 matching rule" : "\(count) matching rules").post()
         }
     }
 }
@@ -168,6 +380,7 @@ private struct RuleRow: View {
     let count: Int
     let category: ActivityCategory?
     let isDropTarget: Bool
+    var canDrag = true
     let edit: () -> Void
     let toggle: (Bool) -> Void
     let move: (Int) -> Void
@@ -179,8 +392,9 @@ private struct RuleRow: View {
             HStack(spacing: 6) {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(hovering ? Dash.textSecondary : Dash.textTertiary)
-                    .help("Drag to reorder")
+                    .foregroundStyle(hovering && canDrag ? Dash.textSecondary : Dash.textTertiary)
+                    .opacity(canDrag ? 1 : 0.35)
+                    .help(canDrag ? "Drag to reorder" : "Clear the search to drag rules into a new order")
                     .accessibilityHidden(true)
                 Text("\(position)")
                     .font(DashFont.mono)
