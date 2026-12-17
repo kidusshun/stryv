@@ -66,6 +66,7 @@ final class FocusPlayer: NSObject, ObservableObject {
     /// True from choosing a source until its page replaces the old one, whose last messages
     /// would otherwise be taken for the new source's.
     private var isAwaitingPage = true
+    private var mediaKeyMonitors: [Any] = []
 
     private enum Keys {
         // Named for when only playlists were supported; renaming would lose saved sources.
@@ -123,6 +124,7 @@ final class FocusPlayer: NSObject, ObservableObject {
         configuration.userContentController.add(WeakScriptHandler(self), name: "stryvPlayer")
         webView.navigationDelegate = self
         hostWindow.orderFrontRegardless()
+        watchMediaKeys()
         loadSelected()
 
         // Cache every playlist's tracks while youtube.com is reachable, so switching
@@ -278,6 +280,49 @@ final class FocusPlayer: NSObject, ObservableObject {
         if let data = try? JSONEncoder().encode(sources) {
             UserDefaults.standard.set(data, forKey: Keys.sources)
         }
+    }
+
+    // MARK: - Media keys
+
+    /// The media keys (play/pause, next, previous) reach the player through WebKit's media
+    /// process, not through Stryv. About 15 seconds after the music pauses, macOS suspends
+    /// the hidden page, and WebKit queues the key's command until something wakes the page.
+    /// So whenever a media key is pressed, wake the page with an empty script call, and the
+    /// queued command runs. Waking it again a moment later covers a command that arrives
+    /// after the key event.
+    private func watchMediaKeys() {
+        let handle: (NSEvent) -> Void = { [weak self] event in
+            guard Self.isMediaKey(event) else { return }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.wakePage()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.wakePage() }
+            }
+        }
+        // The global monitor sees keys while another app is in front; the local one, while
+        // Stryv is (for example with the popover open).
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: .systemDefined, handler: handle) {
+            mediaKeyMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: .systemDefined, handler: { event in
+            handle(event)
+            return event
+        }) {
+            mediaKeyMonitors.append(local)
+        }
+    }
+
+    /// Play/pause, next, previous, fast-forward or rewind, pressed or released.
+    private nonisolated static func isMediaKey(_ event: NSEvent) -> Bool {
+        // Media keys arrive as system-defined events of subtype 8 (auxiliary control
+        // buttons), with the key code in the upper half of data1.
+        guard event.type == .systemDefined, event.subtype.rawValue == 8 else { return false }
+        let keyCode = (event.data1 & 0xFFFF_0000) >> 16
+        return (16...20).contains(keyCode)
+    }
+
+    private func wakePage() {
+        webView.evaluateJavaScript("0", completionHandler: nil)
     }
 
     // MARK: - Player plumbing
