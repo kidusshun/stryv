@@ -46,6 +46,8 @@ After five minutes without input, Stryv records a break that starts at the last 
 screen starts one right away. Video or a call that keeps the display awake in the front app counts as
 activity. Breaks appear as gaps on the timeline and aren't part of screen time.
 
+Time in front of the blocked-site screen isn't recorded, including during an intent session.
+
 For browsers Stryv recognizes, private windows leave a gap in activity history. Stryv checks
 browser accessibility cues before collecting a visit. Zen and Firefox expose the history command
 even with the toolbar hidden. If Stryv cannot identify a window as regular browsing, it skips the

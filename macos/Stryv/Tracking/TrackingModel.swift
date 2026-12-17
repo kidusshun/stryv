@@ -31,6 +31,9 @@ final class TrackingModel: ObservableObject {
     private var preferences = ActivityPreferences()
     private var store: ActivityStore?
     private var openSession: OpenSession?
+    /// What's in front, including a blocked page that isn't being recorded. Nil while away.
+    private var foregroundActivity: ActivityIdentity?
+    private var blockedPages = BlockedPages()
     private var demoCategoryIDs: [String: String] = [:]
     private var intentTimer: Timer?
     private var permissionObservers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -72,7 +75,7 @@ final class TrackingModel: ObservableObject {
             preferences.intent = nil
             activeIntent = nil
         }
-        foreground.onChange = { [weak self] identity, time in self?.transition(to: identity, at: time) }
+        foreground.onChange = { [weak self] identity, time in self?.foregroundChanged(to: identity, at: time) }
         presence.onChange = { [weak self] state in self?.presenceChanged(state) }
         presence.start()
         watchPermissionChange(.init("com.apple.accessibility.api"), in: DistributedNotificationCenter.default())
@@ -85,6 +88,7 @@ final class TrackingModel: ObservableObject {
         running = false
         presence.stop()
         foreground.stop()
+        foregroundActivity = nil
         transition(to: nil, at: Date())
         intentTimer?.invalidate()
         intentTimer = nil
@@ -522,12 +526,27 @@ final class TrackingModel: ObservableObject {
         case .idle(let since):
             let isBrowserExcluded = foreground.isBrowserExcluded
             foreground.stop()
+            foregroundActivity = nil
             discardActivity(after: since)
             transition(to: isBrowserExcluded ? nil : .idle, at: since)
         case .suspended:
             foreground.stop()
+            foregroundActivity = nil
             transition(to: nil, at: Date())
         }
+    }
+
+    /// Follows the website blocker, so time on the blocked screen isn't recorded.
+    func updateBlockedPages(_ next: BlockedPages) {
+        guard blockedPages != next else { return }
+        blockedPages = next
+        // The page in front may have just become blocked or available again.
+        if let foregroundActivity { foregroundChanged(to: foregroundActivity, at: Date()) }
+    }
+
+    private func foregroundChanged(to identity: ActivityIdentity?, at date: Date) {
+        foregroundActivity = identity
+        transition(to: identity.flatMap { blockedPages.covers($0) ? nil : $0 }, at: date)
     }
 
     /// Window titles and pages can change on their own after the user leaves, so visits from

@@ -34,6 +34,12 @@ final class BlockedOverlayController: ObservableObject {
 
     @Published private(set) var isAccessibilityTrusted = AX.isTrusted
 
+    /// Called when the blocked sites, or the browser being covered, change.
+    var onBlockedPagesChange: ((BlockedPages) -> Void)?
+    private var blockedPages = BlockedPages() {
+        didSet { if blockedPages != oldValue { onBlockedPagesChange?(blockedPages) } }
+    }
+
     init(model: BlockModel) {
         self.model = model
         watcher.onChange = { [weak self] match in self?.show(match) }
@@ -68,16 +74,19 @@ final class BlockedOverlayController: ObservableObject {
         isAccessibilityTrusted = AX.isTrusted
         if let block = model.status?.block, block.isActive(at: Date()), isAccessibilityTrusted {
             state.endsAt = block.endsAt
+            blockedPages.domains = block.domains
             watcher.start(domains: block.domains)
         } else {
             watcher.stop()
             show(nil)
+            blockedPages.domains = []
         }
     }
 
     private func show(_ match: BlockedPageMatch?) {
         let previous = currentMatch
         currentMatch = match
+        blockedPages.coveredBrowser = match?.bundleIdentifier
         guard let match else {
             existingPanel?.orderOut(nil)
             hideSidebarPanel()

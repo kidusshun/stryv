@@ -46,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let blockModel = BlockModel()
         let overlay = BlockedOverlayController(model: blockModel)
+        overlay.onBlockedPagesChange = { [weak tracking] in tracking?.updateBlockedPages($0) }
         statusItem = StatusItemController(model: blockModel, overlay: overlay, tracking: tracking, dashboard: dashboard)
         self.blockModel = blockModel
         self.overlay = overlay
