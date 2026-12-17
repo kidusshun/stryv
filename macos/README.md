@@ -15,9 +15,12 @@ menu bar, shows reports in a separate dashboard, blocks websites and plays focus
   anything from `2m`, `45 min` or `1h 30m` to `1:30`, or tap a preset (1 minute to 24 hours).
   Once a block starts there is no stop button. Quitting Stryv, deleting the app, or
   restarting the Mac doesn't end it. You can only add sites to a running block.
-- **Shows a Stryv screen over blocked sites.** When the front browser tab is on a blocked
-  site, a panel covers the page with the time left and a "Close this tab" button. No
-  browser extension: it reads the browser window through macOS Accessibility.
+- **Shows a Stryv screen over blocked sites.** When the browser tab you last used is on a
+  blocked site, a panel covers the page with the time left and a "Close this tab" button.
+  It stays over the browser window while another app is in front, stacked just above that
+  window, and leaves the browser's own bars clear. In Zen's compact mode, the sidebar can
+  slide open at the window edge while the blocked screen stays in place. Stryv reads the
+  browser window through macOS Accessibility, so it works without a browser extension.
 - **Plays focus music in the menu bar.** YouTube's embed player (from `youtube-nocookie.com`,
   which keeps working while `youtube.com` is blocked) runs in an invisible window. Stryv's own
   controls drive it: play/pause, previous/next, seek, and a volume level that's remembered and

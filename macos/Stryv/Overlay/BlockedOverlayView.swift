@@ -7,12 +7,7 @@ struct BlockedOverlayView: View {
 
     var body: some View {
         ZStack {
-            VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow)
-            LinearGradient(
-                colors: [Color.black.opacity(0.55), Color.black.opacity(0.75)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            BlockedOverlayBackdrop()
 
             VStack(spacing: 18) {
                 ZStack {
@@ -61,6 +56,20 @@ struct BlockedOverlayView: View {
                 .padding(.top, 6)
             }
             .padding(32)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct BlockedOverlayBackdrop: View {
+    var body: some View {
+        ZStack {
+            VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow)
+            LinearGradient(
+                colors: [Color.black.opacity(0.55), Color.black.opacity(0.75)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
         }
         .ignoresSafeArea()
     }
