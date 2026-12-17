@@ -53,6 +53,7 @@ struct CalendarHomeView: View {
             case .day: await load()
             case .week: await loadWeek()
             }
+            MemoryRelief.soon()
         }
         .sheet(item: $ruleDraft) { draft in
             RuleEditorView(draft: draft)

@@ -1,4 +1,3 @@
-import Charts
 import SwiftUI
 import StryvCore
 
@@ -207,8 +206,8 @@ struct DailyReportPanel: View {
         }
     }
 
-    /// The slice drawn at a clockwise turn from 12 o'clock. Swift Charts lays sectors out in
-    /// data order, clockwise from the top, each spanning its share of the total.
+    /// The slice drawn at a clockwise turn from 12 o'clock. The donut lays slices out in data
+    /// order, clockwise from the top, each spanning its share of the total.
     private static func slice(atTurn turn: Double, in slices: [Slice]) -> Slice? {
         let total = slices.reduce(0) { $0 + $1.seconds }
         guard total > 0 else { return nil }
@@ -241,23 +240,10 @@ struct DailyReportPanel: View {
         if let report, report.activeSeconds > 0 {
             let slices = chartSlices(report)
             let hovered = hoveredKey.flatMap { key in slices.first { $0.key == key } }
-            Chart(slices) { slice in
-                SectorMark(
-                    angle: .value("Time", slice.seconds),
-                    innerRadius: .ratio(Self.innerRatio),
-                    angularInset: 1.5
-                )
-                .cornerRadius(3)
-                .foregroundStyle(slice.color)
-                .opacity(sliceOpacity(slice, hovered: hovered))
-            }
-            .chartLegend(.hidden)
-            .chartBackground { _ in center(report, hovered: hovered) }
-            .chartOverlay { proxy in
-                ZStack {
-                    ringSheen(proxy)
-                    pointerTracker(proxy, slices: slices)
-                }
+            ZStack {
+                DonutSlices(pieces: donutPieces(slices, hovered: hovered), innerRatio: Self.innerRatio)
+                center(report, hovered: hovered)
+                pointerTracker(slices: slices)
             }
             // One soft halo in the leading slice's tone, the panel's only bloom.
             .background { if let lead = slices.first?.tone { CategoryBloom(tone: lead, opacity: 0.17).frame(width: 270, height: 270) } }
@@ -286,33 +272,16 @@ struct DailyReportPanel: View {
         }
     }
 
-    /// One light across the whole ring: a lift at the top left, depth toward the bottom right.
-    /// Slices keep their solid colors, so they still match their rows.
-    private func ringSheen(_ proxy: ChartProxy) -> some View {
-        GeometryReader { geometry in
-            let ring = DonutRing(
-                plot: proxy.plotFrame.map { geometry[$0] } ?? CGRect(origin: .zero, size: geometry.size),
-                innerRatio: Self.innerRatio
-            )
-            let width = ring.outerRadius - ring.innerRadius
-            Circle()
-                .stroke(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .white.opacity(0.5), location: 0),
-                            .init(color: .white.opacity(0), location: 0.5),
-                            .init(color: .black.opacity(0.45), location: 1),
-                        ],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    ),
-                    lineWidth: width
-                )
-                .frame(width: ring.innerRadius * 2 + width, height: ring.innerRadius * 2 + width)
-                .position(ring.center)
-                .blendMode(.softLight)
+    /// The slices in data order, clockwise from 12 o'clock, each spanning its share of the total.
+    private func donutPieces(_ slices: [Slice], hovered: Slice?) -> [DonutSlices.Piece] {
+        let total = slices.reduce(0) { $0 + $1.seconds }
+        guard total > 0 else { return [] }
+        var start: Double = 0
+        return slices.map { slice in
+            let end = start + slice.seconds / total
+            defer { start = end }
+            return DonutSlices.Piece(start: start, end: end, color: slice.color, opacity: sliceOpacity(slice, hovered: hovered))
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     /// A hovered slice stands out on its own. Otherwise the timeline's category highlight shows.
@@ -325,12 +294,9 @@ struct DailyReportPanel: View {
     /// less the hole. Off the ring (in the hole, past the edge, or away) nothing is hovered.
     /// A click finds its slice the same way; in the category view it opens or closes that
     /// category, as its row does. Hovering alone never opens one.
-    private func pointerTracker(_ proxy: ChartProxy, slices: [Slice]) -> some View {
+    private func pointerTracker(slices: [Slice]) -> some View {
         GeometryReader { geometry in
-            let ring = DonutRing(
-                plot: proxy.plotFrame.map { geometry[$0] } ?? CGRect(origin: .zero, size: geometry.size),
-                innerRatio: Self.innerRatio
-            )
+            let ring = DonutRing(plot: CGRect(origin: .zero, size: geometry.size), innerRatio: Self.innerRatio)
             Rectangle()
                 .fill(.clear)
                 .contentShape(Rectangle())
@@ -919,8 +885,8 @@ private struct ReportMeter: View {
     }
 }
 
-/// The ring Swift Charts draws a full-circle `SectorMark` chart in: centered in the plot area,
-/// as wide as its shorter side, with the hole as a share of that radius.
+/// The donut's ring: centered in its frame, as wide as the shorter side, with the hole as a
+/// share of that radius.
 private struct DonutRing {
     let center: CGPoint
     let outerRadius: CGFloat
@@ -943,4 +909,141 @@ private struct DonutRing {
         return min(turn < 0 ? turn + 1 : turn, 1.0.nextDown)
     }
 
+}
+
+/// The donut's slices: rounded sectors with a thin gap between them, and one light across the
+/// whole ring (a lift at the top left, depth toward the bottom right). Slices keep their solid
+/// colors, so they still match their rows.
+///
+/// Drawn into a small picture on the CPU. A Swift Charts chart or a `Canvas` here makes SwiftUI
+/// set up GPU drawing for the window, which briefly takes over 100 MB each time it opens.
+private struct DonutSlices: View {
+    /// A slice from one clockwise turn from 12 o'clock to another (0...1).
+    struct Piece {
+        let start: Double
+        let end: Double
+        let color: Color
+        let opacity: Double
+    }
+
+    let pieces: [Piece]
+    let innerRatio: CGFloat
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.self) private var environment
+    /// The space between two slices, in points.
+    private static let gap: CGFloat = 3
+    private static let cornerRadius: CGFloat = 3
+    /// How wide a slice too small for its share of the ring is drawn. Narrower than the gap, so
+    /// it never touches its neighbors.
+    private static let sliverWidth: CGFloat = 2
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let image = render(size: geometry.size) {
+                Image(decorative: image, scale: displayScale)
+                    .resizable()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func render(size: CGSize) -> CGImage? {
+        let ring = DonutRing(plot: CGRect(origin: .zero, size: size), innerRatio: innerRatio)
+        guard ring.outerRadius > ring.innerRadius else { return nil }
+        let scale = max(1, displayScale)
+        let width = Int((size.width * scale).rounded(.up)), height = Int((size.height * scale).rounded(.up))
+        guard width > 0, height > 0,
+              let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        // Draw in points, with y growing downward like the view.
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: scale, y: -scale)
+
+        // The light spans the ring's middle circle, corner to corner.
+        let reach = (ring.innerRadius + ring.outerRadius) / 2
+        let sheen = CGGradient(
+            colorsSpace: nil,
+            colors: [CGColor(gray: 1, alpha: 0.5), CGColor(gray: 1, alpha: 0), CGColor(gray: 0, alpha: 0.45)] as CFArray,
+            locations: [0, 0.5, 1]
+        )
+        for piece in pieces {
+            guard let path = Self.path(for: piece, on: ring, alone: pieces.count == 1)?.cgPath else { continue }
+            context.saveGState()
+            context.setAlpha(piece.opacity)
+            context.addPath(path)
+            context.setFillColor(piece.color.resolve(in: environment).cgColor)
+            context.fillPath(using: .evenOdd)
+            if let sheen {
+                context.addPath(path)
+                context.clip(using: .evenOdd)
+                context.setBlendMode(.softLight)
+                context.drawLinearGradient(
+                    sheen,
+                    start: CGPoint(x: ring.center.x - reach, y: ring.center.y - reach),
+                    end: CGPoint(x: ring.center.x + reach, y: ring.center.y + reach),
+                    options: []
+                )
+            }
+            context.restoreGState()
+        }
+        return context.makeImage()
+    }
+
+    /// The sector's outline, or nil when the ring is too small to draw. A slice alone is the whole
+    /// ring.
+    private static func path(for piece: Piece, on ring: DonutRing, alone: Bool) -> Path? {
+        let center = ring.center
+        if alone {
+            var path = Path()
+            path.addEllipse(in: CGRect(x: center.x - ring.outerRadius, y: center.y - ring.outerRadius,
+                                       width: ring.outerRadius * 2, height: ring.outerRadius * 2))
+            path.addEllipse(in: CGRect(x: center.x - ring.innerRadius, y: center.y - ring.innerRadius,
+                                       width: ring.innerRadius * 2, height: ring.innerRadius * 2))
+            return path
+        }
+        // Drawn inset by the corner radius, then grown back with a round stroke, which rounds
+        // every corner by that radius.
+        let corner = cornerRadius
+        let outer = ring.outerRadius - corner
+        let inner = ring.innerRadius + corner
+        guard outer > inner else { return nil }
+        let start = piece.start * 2 * .pi - .pi / 2
+        let end = piece.end * 2 * .pi - .pi / 2
+        // A straight edge stays the same distance from its neighbor's at every radius.
+        func inset(at radius: CGFloat) -> Double { Double(asin(min(1, (gap / 2 + corner) / radius))) }
+        let outerStart = start + inset(at: outer), outerEnd = end - inset(at: outer)
+        func point(_ angle: Double, _ radius: CGFloat) -> CGPoint {
+            CGPoint(x: center.x + radius * CGFloat(cos(angle)), y: center.y + radius * CGFloat(sin(angle)))
+        }
+        guard outerEnd > outerStart else {
+            // Too small for a rounded slice: a thin sliver across the ring, so it still shows and
+            // its place on the ring isn't left empty.
+            let middle = (start + end) / 2
+            var sliver = Path()
+            sliver.move(to: point(middle, ring.innerRadius + sliverWidth / 2))
+            sliver.addLine(to: point(middle, ring.outerRadius - sliverWidth / 2))
+            return sliver.strokedPath(StrokeStyle(lineWidth: sliverWidth, lineCap: .round))
+        }
+        var innerStart = start + inset(at: inner), innerEnd = end - inset(at: inner)
+        if innerEnd < innerStart {
+            // Too narrow near the hole: the inner edge narrows to a point.
+            innerStart = (start + end) / 2
+            innerEnd = innerStart
+        }
+        func arc(_ path: inout Path, from a: Double, to b: Double, radius: CGFloat) {
+            let steps = max(1, Int((abs(b - a) / (.pi / 90)).rounded(.up)))
+            for step in 0...steps { path.addLine(to: point(a + (b - a) * Double(step) / Double(steps), radius)) }
+        }
+        var core = Path()
+        core.move(to: point(outerStart, outer))
+        arc(&core, from: outerStart, to: outerEnd, radius: outer)
+        arc(&core, from: innerEnd, to: innerStart, radius: inner)
+        core.closeSubpath()
+        return core.union(core.strokedPath(StrokeStyle(lineWidth: corner * 2, lineJoin: .round)))
+    }
 }

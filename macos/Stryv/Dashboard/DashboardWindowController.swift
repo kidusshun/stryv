@@ -70,6 +70,24 @@ final class DashboardNavigation: ObservableObject {
     #endif
 }
 
+/// Hands back to the system the memory the dashboard has freed. Loading a day or a week makes
+/// and drops many short-lived values; without this, their pages stay counted as Stryv's.
+@MainActor
+enum MemoryRelief {
+    private static var pending: DispatchWorkItem?
+
+    /// Once things settle: repeated calls within the delay run it once.
+    static func soon(after delay: TimeInterval = 1.5) {
+        pending?.cancel()
+        let work = DispatchWorkItem {
+            pending = nil
+            malloc_zone_pressure_relief(nil, 0)
+        }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+}
+
 /// Owns the dashboard window. The window and its SwiftUI tree exist only while open: closing
 /// tears both down, so nothing draws or queries the tracker in the background. Tracking itself
 /// keeps running in the app.
@@ -148,6 +166,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         navigation.selectedBlockID = nil
         NSApp.setActivationPolicy(.accessory)
         onClose?()
+        MemoryRelief.soon()
     }
 
     #if DEBUG

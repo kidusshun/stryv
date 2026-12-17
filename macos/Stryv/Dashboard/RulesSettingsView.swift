@@ -171,12 +171,17 @@ struct RulesSettingsView: View {
 
     // MARK: List
 
+    /// The rules as one card, built row by row so the page's lazy stack only makes the rows in
+    /// view. A long list would otherwise make every row, with its switch and menu, up front.
+    @ViewBuilder
     private var rulesList: some View {
         let rules = tracking.rules
         let canReorderByDrag = !isSearching
         // Each rule keeps its global position, so a filtered row's number is its real priority.
         let shown = Array(rules.enumerated()).filter { !isSearching || matches($0.element) }
-        return VStack(spacing: 0) {
+        let hasFooter = isSearching && !shown.isEmpty
+
+        VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Text("Priority").frame(width: 62, alignment: .leading)
                 Text("Rule").frame(maxWidth: .infinity, alignment: .leading)
@@ -191,13 +196,17 @@ struct RulesSettingsView: View {
             .accessibilityHidden(true)
 
             DashHairline()
+        }
+        .background(RuleCardSegment(isTop: true, isBottom: false))
 
-            if shown.isEmpty {
-                noMatches
-            }
+        if shown.isEmpty {
+            noMatches
+                .background(RuleCardSegment(isTop: false, isBottom: true))
+        }
 
-            ForEach(Array(shown.enumerated()), id: \.element.element.id) { row, entry in
-                let (index, rule) = entry
+        ForEach(Array(shown.enumerated()), id: \.element.element.id) { row, entry in
+            let (index, rule) = entry
+            VStack(spacing: 0) {
                 if row > 0 { DashHairline().padding(.leading, 14) }
                 RuleRow(
                     rule: rule,
@@ -217,8 +226,11 @@ struct RulesSettingsView: View {
                 )
                 .modifier(RuleReorderDrag(rule: rule, isEnabled: canReorderByDrag, rules: rules, dropTargetID: $dropTargetID, run: run))
             }
+            .background(RuleCardSegment(isTop: false, isBottom: !hasFooter && row == shown.count - 1))
+        }
 
-            if isSearching, !shown.isEmpty {
+        if hasFooter {
+            VStack(spacing: 0) {
                 DashHairline()
                 Text("Drag to reorder is off while searching. Use a rule's menu to move it, or clear the search to drag.")
                     .font(DashFont.caption)
@@ -228,11 +240,8 @@ struct RulesSettingsView: View {
                     .padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .background(RuleCardSegment(isTop: false, isBottom: true))
         }
-        .background(RoundedRectangle(cornerRadius: Dash.corner, style: .continuous).fill(Dash.surface))
-        .overlay(RoundedRectangle(cornerRadius: Dash.corner, style: .continuous).strokeBorder(Dash.hairline))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(isSearching ? "Rules matching \(RuleSearch.trimmed(query))" : "Rules")
     }
 
     private var noMatches: some View {
@@ -259,6 +268,29 @@ struct RulesSettingsView: View {
         Task {
             do { try await work() } catch { self.error = error.localizedDescription }
         }
+    }
+}
+
+/// One row's share of the rules card: its fill and its part of the border. The card's top row
+/// has the top corners and its last row the bottom ones; rows between show only the sides.
+private struct RuleCardSegment: View {
+    let isTop: Bool
+    let isBottom: Bool
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Dash.corner, style: .continuous)
+        // The card's shape, stretched past the edges this row doesn't close and cut to the row.
+        Color.clear
+            .overlay {
+                ZStack {
+                    shape.fill(Dash.surface)
+                    shape.strokeBorder(Dash.hairline)
+                }
+                .padding(.top, isTop ? 0 : -(Dash.corner + 2))
+                .padding(.bottom, isBottom ? 0 : -(Dash.corner + 2))
+            }
+            .clipped()
+            .accessibilityHidden(true)
     }
 }
 
@@ -432,10 +464,7 @@ private struct RuleRow: View {
             .frame(width: 170, alignment: .leading)
 
             Toggle("Enabled", isOn: Binding(get: { rule.isEnabled }, set: toggle))
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .labelsHidden()
-                .tint(Dash.accent)
+                .toggleStyle(DashSwitchStyle(showsLabel: false))
                 .frame(width: 40)
                 .accessibilityLabel(rule.isEnabled ? "Enabled" : "Disabled")
 
@@ -554,8 +583,7 @@ struct RuleEditorView: View {
                 }
 
                 Toggle("Enabled", isOn: $draft.isEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
+                    .toggleStyle(DashSwitchStyle())
                     .font(DashFont.body)
             }
 

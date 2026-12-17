@@ -26,6 +26,48 @@ enum Dash {
     static let nsCanvas = NSColor(srgbRed: 14 / 255, green: 14 / 255, blue: 16 / 255, alpha: 1)
 }
 
+/// An on/off switch drawn in SwiftUI, in the dashboard's colors. The system switch makes the
+/// window set up GPU drawing, which briefly takes over 100 MB each time the window opens.
+/// Its label shows to the left unless `showsLabel` is false; the label still names it to VoiceOver.
+struct DashSwitchStyle: ToggleStyle {
+    var showsLabel = true
+
+    func makeBody(configuration: Configuration) -> some View {
+        DashSwitch(configuration: configuration, showsLabel: showsLabel)
+    }
+}
+
+private struct DashSwitch: View {
+    let configuration: ToggleStyleConfiguration
+    let showsLabel: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if showsLabel { configuration.label }
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { configuration.isOn.toggle() }
+            } label: {
+                Capsule()
+                    .fill(configuration.isOn ? Dash.accent : Color.white.opacity(0.16))
+                    .frame(width: 26, height: 15)
+                    .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                        Circle()
+                            .fill(Color.white)
+                            .padding(2)
+                    }
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .opacity(isEnabled ? 1 : 0.4)
+        }
+        // Reads as the system switch to VoiceOver.
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+        }
+    }
+}
+
 enum DashFont {
     static let caption = Font.system(size: 11)
     static let captionStrong = Font.system(size: 11, weight: .medium)
