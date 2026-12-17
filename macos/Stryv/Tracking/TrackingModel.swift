@@ -11,6 +11,9 @@ final class TrackingModel: ObservableObject {
     @Published private(set) var activeIntent: ActivityIntent?
     @Published private(set) var revision = 0
 
+    /// Called when an intent session reaches its end time, but not when the user ends it.
+    var onIntentExpired: ((ActivityIntent) -> Void)?
+
     private struct OpenSession {
         let id = UUID().uuidString
         let startedAt: Date
@@ -517,6 +520,7 @@ final class TrackingModel: ObservableObject {
             intentTimer = nil
             transition(to: openSession?.identity, at: intent.endsAt)
         }
+        onIntentExpired?(intent)
     }
 
     private func presenceChanged(_ state: ActivityPresenceObserver.State) {

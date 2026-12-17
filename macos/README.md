@@ -10,7 +10,8 @@ menu bar, shows reports in a separate dashboard, blocks websites and plays focus
   and available window titles. Close the dashboard to return to menu bar-only operation.
 - **Categorizes activity.** Settings includes editable starter categories and rules. The first
   enabled rule that matches wins. Start a timed intent session from the dashboard or menu bar
-  to change how matching activity is categorized until the session ends.
+  to change how matching activity is categorized until the session ends. A silent notification
+  appears when its time runs out.
 - **Blocks distracting websites for a set time.** You choose sites and a duration: type
   anything from `2m`, `45 min` or `1h 30m` to `1:30`, or tap a preset (1 minute to 24 hours).
   Once a block starts there is no stop button. Quitting Stryv, deleting the app, or

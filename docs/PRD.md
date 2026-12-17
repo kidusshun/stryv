@@ -55,7 +55,7 @@ The app is personal-first. It should feel like an honest operating dashboard for
 
 1. **Home.** A dark, on-demand dashboard with a daily activity calendar, day navigation and category totals.
 2. **Settings.** Edit starter categories and prioritized rules, and add custom ones. Rules can match website domains, bundle identifiers, app names or window titles. A rule edit affects future activity. Renaming or recoloring a category also updates the way its history is displayed. Deleting a category moves its history to Uncategorized and disables its associated rules so they can be reassigned.
-3. **Intent sessions.** Start and stop a timed category override from the dashboard. Apply it to all activity or to a specific match. Intent sessions take precedence over ordinary rules and leave breaks and website blocks alone. Time on the blocked-site screen isn't recorded.
+3. **Intent sessions.** Start and stop a timed category override from the dashboard. Apply it to all activity or to a specific match. Intent sessions take precedence over ordinary rules and leave breaks and website blocks alone. Time on the blocked-site screen isn't recorded. A silent notification appears when a session's time runs out, but not when it's stopped early.
 4. **Background activity.** Stryv remains in the menu bar when the dashboard closes. It records active app and window changes, enters Break after five minutes of inactivity or on lock, and starts that Break at the last input. Video or a call that keeps the display awake in the front app counts as activity. It suspends capture when the Mac sleeps or the login session becomes inactive.
 
 The phases below retain longer-term requirements. Round one is limited to the workflow above.
