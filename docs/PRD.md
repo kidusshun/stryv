@@ -55,8 +55,8 @@ The app is personal-first. It should feel like an honest operating dashboard for
 
 1. **Home.** A dark, on-demand dashboard with a daily activity calendar, day navigation and category totals.
 2. **Settings.** Edit starter categories and prioritized rules, and add custom ones. Rules can match website domains, bundle identifiers, app names or window titles. A rule edit affects future activity. Renaming or recoloring a category also updates the way its history is displayed. Deleting a category moves its history to Uncategorized and disables its associated rules so they can be reassigned.
-3. **Intent sessions.** Start and stop a timed category override from the dashboard. Apply it to all activity or to a specific match. Intent sessions take precedence over ordinary rules and leave breaks and website blocks alone.
-4. **Background activity.** Stryv remains in the menu bar when the dashboard closes. It records active app and window changes, enters Break after five minutes of inactivity or on lock, and suspends capture when the Mac sleeps or the login session becomes inactive.
+3. **Intent sessions.** Start and stop a timed category override from the dashboard. Apply it to all activity or to a specific match. Intent sessions take precedence over ordinary rules and leave breaks and website blocks alone. Time on the blocked-site screen isn't recorded. A silent notification appears when a session's time runs out, but not when it's stopped early.
+4. **Background activity.** Stryv remains in the menu bar when the dashboard closes. It records active app and window changes, enters Break after five minutes of inactivity or on lock, and starts that Break at the last input. Video or a call that keeps the display awake in the front app counts as activity. It suspends capture when the Mac sleeps or the login session becomes inactive.
 
 The phases below retain longer-term requirements. Round one is limited to the workflow above.
 
@@ -124,14 +124,15 @@ Acceptance Criteria:
 
 Requirements:
 - Detect when the user is away from the computer.
-- Default idle threshold: 5 minutes.
+- Default idle threshold: 5 minutes. Idle time starts at the last input, so the wait isn't counted as app usage.
+- While the front app keeps the display awake, such as during video or a call, the user counts as present.
 - Locking the screen starts idle time. Sleeping the Mac suspends tracking until wake.
 - Mark idle time separately from active app usage.
 - Resume normal tracking when the user becomes active again.
 
 Acceptance Criteria:
 - Leaving the computer does not inflate app usage totals.
-- Idle blocks are visible in the daily timeline.
+- Idle time is left out of the daily timeline and shows as a gap.
 
 ### Phase 3: Daily Dashboard
 
@@ -141,7 +142,7 @@ Requirements:
 - Show total tracked time for the current day.
 - Show active time, idle time, and break time.
 - Show top apps by duration.
-- Show a chronological timeline of the day.
+- Show a chronological timeline of the day. Neighboring activity with the same main category stays in one block of any length until a gap of more than five minutes. Long stretches in different categories stay separate.
 - Show current active app/session.
 
 Acceptance Criteria:
@@ -278,8 +279,8 @@ Acceptance Criteria:
 
 The first version adds a Week view to the calendar with daily screen-time bars, the week's
 total and daily average, and rankings by category or by app and website. It uses the Mac's
-calendar week. The current week's average includes the days through today. Breaks stay in
-the daily timeline and are excluded from screen time.
+calendar week. The current week's average includes the days through today. Breaks are
+left out of the daily timeline and screen time.
 
 Requirements:
 - Show trends across the last 7 days.

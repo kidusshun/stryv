@@ -49,6 +49,12 @@ struct BlockSetupView: View {
                         model.selectPreset(minutes)
                     }
                 }
+                if model.minutesUntilWorkdayEnd() != nil {
+                    PresetButton(title: BlockModel.workdayEndLabel, isSelected: false) {
+                        model.selectWorkdayEnd()
+                    }
+                    .help("Fill in the time left until 6 PM")
+                }
                 PresetButton(title: BlockModel.restOfDayLabel, isSelected: false) {
                     model.selectRestOfDay()
                 }

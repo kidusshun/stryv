@@ -188,6 +188,17 @@ final class ActivityStore: @unchecked Sendable {
         }
     }
 
+    /// Removes saved activity between two times, shortening a visit that was already underway.
+    func discardActivity(from start: Date, to end: Date, onFailure: @escaping @Sendable (Error) -> Void) {
+        queue.async {
+            do {
+                try self.deleteActivity(from: start, to: end)
+            } catch {
+                onFailure(error)
+            }
+        }
+    }
+
     func flush() { queue.sync {} }
 
     func records(in interval: DateInterval) async throws -> [ActivityRecord] {
@@ -337,6 +348,27 @@ final class ActivityStore: @unchecked Sendable {
             try bind(record.identity.domain, to: query, at: 7)
             try bind(record.categoryID, to: query, at: 9)
             _ = try step(query)
+        }
+    }
+
+    private func deleteActivity(from start: Date, to end: Date) throws {
+        try execute("BEGIN IMMEDIATE")
+        do {
+            for sql in [
+                "DELETE FROM activity_sessions WHERE is_break = 0 AND started_at >= ?1 AND ended_at > ?1 AND ended_at <= ?2",
+                "UPDATE activity_sessions SET ended_at = ?1 WHERE is_break = 0 AND started_at < ?1 AND ended_at > ?1 AND ended_at <= ?2",
+            ] {
+                try statement(sql) { query in
+                    guard sqlite3_bind_double(query, 1, start.timeIntervalSinceReferenceDate) == SQLITE_OK,
+                          sqlite3_bind_double(query, 2, end.timeIntervalSinceReferenceDate) == SQLITE_OK
+                    else { throw databaseError }
+                    _ = try step(query)
+                }
+            }
+            try execute("COMMIT")
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
         }
     }
 

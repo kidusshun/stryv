@@ -42,6 +42,18 @@ struct DurationParserTests {
         #expect(DurationParser.minutes(from: "8h", now: morning, calendar: calendar) == 480)
     }
 
+    @Test func minutesUntilAnHourTodayStopsOnceItPasses() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Africa/Addis_Ababa"))
+        func at(_ hour: Int, _ minute: Int, _ second: Int = 0) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: 23, hour: hour, minute: minute, second: second)))
+        }
+        #expect(DurationParser.minutesUntil(hour: 18, from: try at(9, 15), calendar: calendar) == 8 * 60 + 45)
+        #expect(DurationParser.minutesUntil(hour: 18, from: try at(17, 59, 30), calendar: calendar) == 1)
+        #expect(DurationParser.minutesUntil(hour: 18, from: try at(18, 0), calendar: calendar) == nil)
+        #expect(DurationParser.minutesUntil(hour: 18, from: try at(22, 30), calendar: calendar) == nil)
+    }
+
     @Test(arguments: ["", "0", "0m", "abc", "2 days", "1:5", "1:75", "25h", "-5", "m", "2 m x"])
     func rejectsInvalidOrOutOfRange(text: String) {
         #expect(DurationParser.minutes(from: text) == nil)

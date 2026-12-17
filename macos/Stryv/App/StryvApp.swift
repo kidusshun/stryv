@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: StatusItemController?
     private var tracking: TrackingModel?
     private var dashboard: DashboardWindowController?
+    private var intentNotifier: IntentNotifier?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
@@ -43,9 +44,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let tracking = TrackingModel()
         tracking.start()
         let dashboard = DashboardWindowController(tracking: tracking)
+        let intentNotifier = IntentNotifier(tracking: tracking)
+        intentNotifier.onOpen = { [weak dashboard] in dashboard?.show(page: .today) }
+        self.intentNotifier = intentNotifier
 
         let blockModel = BlockModel()
         let overlay = BlockedOverlayController(model: blockModel)
+        overlay.onBlockedPagesChange = { [weak tracking] in tracking?.updateBlockedPages($0) }
         statusItem = StatusItemController(model: blockModel, overlay: overlay, tracking: tracking, dashboard: dashboard)
         self.blockModel = blockModel
         self.overlay = overlay

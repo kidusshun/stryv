@@ -66,6 +66,7 @@ final class FocusPlayer: NSObject, ObservableObject {
     /// True from choosing a source until its page replaces the old one, whose last messages
     /// would otherwise be taken for the new source's.
     private var isAwaitingPage = true
+    private var mediaKeyMonitors: [Any] = []
 
     private enum Keys {
         // Named for when only playlists were supported; renaming would lose saved sources.
@@ -123,6 +124,7 @@ final class FocusPlayer: NSObject, ObservableObject {
         configuration.userContentController.add(WeakScriptHandler(self), name: "stryvPlayer")
         webView.navigationDelegate = self
         hostWindow.orderFrontRegardless()
+        watchMediaKeys()
         loadSelected()
 
         // Cache every playlist's tracks while youtube.com is reachable, so switching
@@ -280,6 +282,49 @@ final class FocusPlayer: NSObject, ObservableObject {
         }
     }
 
+    // MARK: - Media keys
+
+    /// The media keys (play/pause, next, previous) reach the player through WebKit's media
+    /// process, not through Stryv. About 15 seconds after the music pauses, macOS suspends
+    /// the hidden page, and WebKit queues the key's command until something wakes the page.
+    /// So whenever a media key is pressed, wake the page with an empty script call, and the
+    /// queued command runs. Waking it again a moment later covers a command that arrives
+    /// after the key event.
+    private func watchMediaKeys() {
+        let handle: (NSEvent) -> Void = { [weak self] event in
+            guard Self.isMediaKey(event) else { return }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.wakePage()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.wakePage() }
+            }
+        }
+        // The global monitor sees keys while another app is in front; the local one, while
+        // Stryv is (for example with the popover open).
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: .systemDefined, handler: handle) {
+            mediaKeyMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: .systemDefined, handler: { event in
+            handle(event)
+            return event
+        }) {
+            mediaKeyMonitors.append(local)
+        }
+    }
+
+    /// Play/pause, next, previous, fast-forward or rewind, pressed or released.
+    private nonisolated static func isMediaKey(_ event: NSEvent) -> Bool {
+        // Media keys arrive as system-defined events of subtype 8 (auxiliary control
+        // buttons), with the key code in the upper half of data1.
+        guard event.type == .systemDefined, event.subtype.rawValue == 8 else { return false }
+        let keyCode = (event.data1 & 0xFFFF_0000) >> 16
+        return (16...20).contains(keyCode)
+    }
+
+    private func wakePage() {
+        webView.evaluateJavaScript("0", completionHandler: nil)
+    }
+
     // MARK: - Player plumbing
 
     private func loadSelected() {
@@ -361,6 +406,20 @@ final class FocusPlayer: NSObject, ObservableObject {
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
+    /// Whether the popover is open. The position is reported once a second only then: the
+    /// hidden popover would otherwise redraw for nothing every second.
+    var isDisplayed = false {
+        didSet {
+            guard isDisplayed != oldValue else { return }
+            applyProgressReporting()
+        }
+    }
+
+    private func applyProgressReporting() {
+        let script = "window.stryvReportsProgress = \(isDisplayed); if (\(isDisplayed) && window.stryvPost) window.stryvPost();"
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
     private func applyVolume() {
         run("p.unMute(); p.setVolume(\(Int(volume.rounded())))")
     }
@@ -409,7 +468,10 @@ final class FocusPlayer: NSObject, ObservableObject {
         if message["ready"] as? Bool == true || videoID != previousVideo || (!wasPlaying && state == .playing) {
             applyVolume()
         }
-        if message["ready"] as? Bool == true { applyVideoQuality() }
+        if message["ready"] as? Bool == true {
+            applyVideoQuality()
+            applyProgressReporting()
+        }
     }
 
     private var unplayableMessage: String {
@@ -436,8 +498,8 @@ final class FocusPlayer: NSObject, ObservableObject {
         if source != sources[sourceIndex] { sources[sourceIndex] = source }
     }
 
-    /// Reports player events to Stryv: readiness, state changes, track changes, and the
-    /// position once a second while playing.
+    /// Reports player events to Stryv: readiness, state changes, track changes, and, while
+    /// the popover is open, the position once a second during playback.
     private static let bridgeScript = """
     (() => {
       const post = (extra) => {
@@ -472,7 +534,9 @@ final class FocusPlayer: NSObject, ObservableObject {
           post();
         });
         p.addEventListener('onError', (code) => window.webkit.messageHandlers.stryvPlayer.postMessage({ error: Number(code) }));
-        setInterval(() => { if (p.getPlayerState() === 1) post(); }, 1000);
+        // The position only matters while the popover shows it.
+        window.stryvPost = () => post();
+        setInterval(() => { if (window.stryvReportsProgress && p.getPlayerState() === 1) post(); }, 1000);
         post({ ready: true });
       };
       attach();

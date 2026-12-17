@@ -122,7 +122,7 @@ struct TimelinePanel: View {
     }
 
     private var emptyMessage: String {
-        guard isToday else { return "Stryv wasn't recording, or the Mac was asleep." }
+        guard isToday else { return "Stryv wasn't recording, or you were away from the Mac." }
         switch status {
         case .paused: return "Tracking is paused. Resume it from the sidebar."
         case .unavailable: return "Tracking isn't available right now."
@@ -133,15 +133,19 @@ struct TimelinePanel: View {
     private func scrollIfNeeded(_ proxy: ScrollViewProxy) {
         guard let layout, scrolledDay != layout.dayStart else { return }
         scrolledDay = layout.dayStart
+        // Today opens with the current hour in the middle; another day at its first activity.
+        // Scrolled once per day shown, so it costs nothing while the dashboard stays open.
         let hour: Int
+        let anchor: UnitPoint
         if isToday {
-            let current = Calendar.current.component(.hour, from: Date())
-            hour = max(0, min(current - 3, layout.firstActiveHour ?? current - 3))
+            hour = Calendar.current.component(.hour, from: Date())
+            anchor = .center
         } else {
             hour = layout.firstActiveHour ?? 8
+            anchor = UnitPoint(x: 0, y: 0.06)
         }
         DispatchQueue.main.async {
-            proxy.scrollTo(HourGrid.anchorID(hour), anchor: UnitPoint(x: 0, y: 0.06))
+            proxy.scrollTo(HourGrid.anchorID(hour), anchor: anchor)
         }
     }
 }

@@ -3,16 +3,27 @@ import ApplicationServices
 import StryvCore
 
 struct BlockedPageMatch: Equatable {
+    struct Sidebar: Equatable {
+        var strip: CGRect
+        var revealEdge: CGRect
+    }
+
     var domain: String
     var processIdentifier: pid_t
+    var bundleIdentifier: String
     /// Where to cover, in Cocoa screen coordinates (bottom-left origin).
     var frame: CGRect
+    /// The browser window's number, so the cover can sit just above it.
+    var windowNumber: Int
+    var sidebar: Sidebar?
 }
 
-/// Notices when the front browser tab is on a blocked site, without polling and without
-/// any browser extension. It reads the browser's own window through macOS Accessibility:
+/// Notices when a browser tab on a blocked site is on screen, without a browser extension.
+/// It reads the browser's own window through macOS Accessibility:
 ///
-/// - re-checks only when macOS reports a change: a different app comes to the front, or the
+/// - follows the browser you used last, so its window stays covered while another app is
+///   in front, until you hide it, minimize it or switch to another Space;
+/// - re-checks when macOS reports a change: another app comes to the front, or the
 ///   browser's focused window, title, position or size changes;
 /// - reads the page URL, the address bar and the window title, and matches them against the
 ///   blocked domains.
@@ -29,6 +40,8 @@ final class BrowserWatcher {
         kAXTitleChangedNotification,
         kAXMovedNotification,
         kAXResizedNotification,
+        kAXWindowMiniaturizedNotification,
+        kAXWindowDeminiaturizedNotification,
         kAXUIElementDestroyedNotification,
     ]
 
@@ -38,10 +51,11 @@ final class BrowserWatcher {
     private var isRunning = false
     private var workspaceObservers: [NSObjectProtocol] = []
     private var observer: AXObserver?
+    private var observedPid: pid_t?
     private var observedApp: AXUIElement?
     private var observedWindow: AXUIElement?
     private var pendingCheck: DispatchWorkItem?
-    private var lastMatch: BlockedPageMatch?
+    private var compactSidebar: AXUIElement?
 
     func start(domains: [String]) {
         self.domains = domains
@@ -51,13 +65,21 @@ final class BrowserWatcher {
         }
         isRunning = true
         let center = NSWorkspace.shared.notificationCenter
+        let recheck: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleCheck() }
+        }
         workspaceObservers = [
-            center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.frontmostAppChanged() }
+            center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                MainActor.assumeIsolated { self?.frontmostAppChanged(to: app) }
             },
-            center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.scheduleCheck() }
+            center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+                MainActor.assumeIsolated { self?.appTerminated(pid) }
             },
+            center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: recheck),
+            center.addObserver(forName: NSWorkspace.didHideApplicationNotification, object: nil, queue: .main, using: recheck),
+            center.addObserver(forName: NSWorkspace.didUnhideApplicationNotification, object: nil, queue: .main, using: recheck),
         ]
         frontmostAppChanged()
     }
@@ -69,19 +91,65 @@ final class BrowserWatcher {
         workspaceObservers = []
         detach()
         pendingCheck?.cancel()
-        publish(nil)
+        pendingCheck = nil
+        onChange?(nil)
     }
 
     // MARK: - Observation
 
-    private func frontmostAppChanged() {
-        detach()
-        if let app = NSWorkspace.shared.frontmostApplication,
+    /// Follows the browser that just came to the front. Another app coming to the front
+    /// keeps the current browser, whose window may still show behind it.
+    private func frontmostAppChanged(to activatedApp: NSRunningApplication? = nil) {
+        if let app = activatedApp ?? NSWorkspace.shared.frontmostApplication,
            let bundleID = app.bundleIdentifier,
            Self.browserBundleIdentifiers.contains(bundleID) {
-            attach(to: app.processIdentifier)
+            if app.processIdentifier != observedPid {
+                detach()
+                attach(to: app.processIdentifier)
+            }
+        } else if observedPid == nil, let pid = Self.topmostBrowserOnScreen() {
+            attach(to: pid)
         }
+        // Use the new window order as soon as it is available. macOS can still reorder
+        // windows after delivering the activation notification, so check once more.
+        check()
         scheduleCheck()
+    }
+
+    private func appTerminated(_ pid: pid_t?) {
+        guard let pid, pid == observedPid else { return }
+        detach()
+        if let next = Self.topmostBrowserOnScreen() { attach(to: next) }
+        scheduleCheck()
+    }
+
+    /// The browser that owns the frontmost normal window on screen, if any.
+    private static func topmostBrowserOnScreen() -> pid_t? {
+        let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+        for info in windows where (info[kCGWindowLayer as String] as? Int) == 0 {
+            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                  let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+                  browserBundleIdentifiers.contains(bundleID)
+            else { continue }
+            return pid
+        }
+        return nil
+    }
+
+    /// The number of the browser's on-screen window at `frame` (Accessibility coordinates).
+    /// Nil when it isn't on screen, for example on another Space.
+    private static func onScreenWindowNumber(pid: pid_t, frame: CGRect) -> Int? {
+        let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+        for info in windows where (info[kCGWindowOwnerPID as String] as? pid_t) == pid && (info[kCGWindowLayer as String] as? Int) == 0 {
+            guard let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds),
+                  abs(rect.minX - frame.minX) < 2, abs(rect.minY - frame.minY) < 2,
+                  abs(rect.width - frame.width) < 2, abs(rect.height - frame.height) < 2,
+                  let number = info[kCGWindowNumber as String] as? Int
+            else { continue }
+            return number
+        }
+        return nil
     }
 
     private func attach(to pid: pid_t) {
@@ -99,8 +167,12 @@ final class BrowserWatcher {
         for name in Self.appNotifications {
             AXObserverAddNotification(newObserver, appElement, name as CFString, context)
         }
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(newObserver), .defaultMode)
+        if NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "app.zen-browser.zen" {
+            AXObserverAddNotification(newObserver, appElement, kAXFocusedUIElementChangedNotification as CFString, context)
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(newObserver), .commonModes)
         observer = newObserver
+        observedPid = pid
         observedApp = appElement
         observeFocusedWindow()
     }
@@ -113,6 +185,7 @@ final class BrowserWatcher {
             }
         }
         observedWindow = AX.element(observedApp, kAXFocusedWindowAttribute)
+            ?? AX.element(observedApp, kAXMainWindowAttribute)
         if let observedWindow {
             let context = Unmanaged.passUnretained(self).toOpaque()
             for name in Self.windowNotifications {
@@ -123,11 +196,13 @@ final class BrowserWatcher {
 
     private func detach() {
         if let observer {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         }
         observer = nil
+        observedPid = nil
         observedApp = nil
         observedWindow = nil
+        compactSidebar = nil
     }
 
     private func axNotification(_ name: String) {
@@ -150,41 +225,50 @@ final class BrowserWatcher {
 
     private func check() {
         guard isRunning else { return }
-        publish(currentMatch())
+        compactSidebar = nil
+        onChange?(currentMatch())
     }
 
-    private func publish(_ match: BlockedPageMatch?) {
-        guard match != lastMatch else { return }
-        lastMatch = match
-        onChange?(match)
+    /// Read just the sidebar when deciding if its cover can return after the pointer leaves.
+    func sidebarOverlapsPage(_ strip: CGRect) -> Bool {
+        guard let compactSidebar, let frame = AX.frame(of: compactSidebar) else { return false }
+        return !AX.cocoaRect(fromAX: frame).intersection(strip).isEmpty
     }
 
     // MARK: - Reading the browser window
 
     private func currentMatch() -> BlockedPageMatch? {
-        guard let app = NSWorkspace.shared.frontmostApplication,
+        guard let pid = observedPid, let observedApp,
+              let app = NSRunningApplication(processIdentifier: pid), !app.isHidden, !app.isTerminated,
               let bundleID = app.bundleIdentifier,
-              Self.browserBundleIdentifiers.contains(bundleID),
-              let observedApp,
-              let window = AX.element(observedApp, kAXFocusedWindowAttribute)
+              let window = AX.element(observedApp, kAXFocusedWindowAttribute) ?? observedWindow,
+              AX.bool(window, kAXMinimizedAttribute) != true,
+              let windowFrame = AX.frame(of: window),
+              let windowNumber = Self.onScreenWindowNumber(pid: pid, frame: windowFrame)
         else { return nil }
 
         let scan = WindowScan(window: window)
         guard let host = scan.currentHost(),
-              let domain = DomainRules.matchingDomain(for: host, in: domains),
-              let windowFrame = AX.frame(of: window)
+              let domain = DomainRules.matchingDomain(for: host, in: domains)
         else { return nil }
 
-        // Cover the page area; if the browser doesn't expose it, everything below the toolbar.
-        var cover = scan.webAreaFrame ?? CGRect(
-            x: windowFrame.minX,
-            y: windowFrame.minY + 88,
-            width: windowFrame.width,
-            height: max(0, windowFrame.height - 88)
+        let chromeFrame = scan.chrome.flatMap(AX.frame)
+        var sidebar: BlockedPageMatch.Sidebar?
+        let cover: CGRect
+        if bundleID == "app.zen-browser.zen", let page = scan.webAreaFrame, let chromeFrame,
+           let layout = BlockedPageCover.compactSidebar(page: page, window: windowFrame, chrome: chromeFrame) {
+            compactSidebar = scan.chrome
+            cover = layout.main
+            sidebar = .init(strip: AX.cocoaRect(fromAX: layout.strip), revealEdge: AX.cocoaRect(fromAX: layout.revealEdge))
+        } else {
+            guard let area = BlockedPageCover.area(page: scan.webAreaFrame, window: windowFrame, chrome: chromeFrame)
+            else { return nil }
+            cover = area
+        }
+        return BlockedPageMatch(
+            domain: domain, processIdentifier: pid, bundleIdentifier: bundleID,
+            frame: AX.cocoaRect(fromAX: cover), windowNumber: windowNumber, sidebar: sidebar
         )
-        cover = cover.intersection(windowFrame)
-        guard cover.width > 120, cover.height > 120 else { return nil }
-        return BlockedPageMatch(domain: domain, processIdentifier: app.processIdentifier, frame: AX.cocoaRect(fromAX: cover))
     }
 }
 
@@ -196,27 +280,38 @@ private struct WindowScan {
     var webAreaURL: String?
     var webAreaFrame: CGRect?
     var addressValues: [String] = []
+    /// The browser's own bar that holds the address field: a toolbar above the page, or
+    /// Zen's sidebar, which slides over the page in compact mode.
+    var chrome: AXUIElement?
 
     init(window: AXUIElement) {
         title = AX.string(window, kAXTitleAttribute)
         document = AX.string(window, kAXDocumentAttribute)
 
-        var queue: [(AXUIElement, Int)] = [(window, 0)]
-        var visited = 0
+        // Every element visited and its parent's index, to find the bar around the address field.
+        var elements: [AXUIElement] = []
+        var parents: [Int?] = []
+        var webAreaIndex: Int?
+        var addressIndex: Int?
+        var queue: [(element: AXUIElement, depth: Int, parent: Int?)] = [(window, 0, nil)]
         var largestWebArea: CGFloat = 0
-        while !queue.isEmpty, visited < 600 {
-            let (element, depth) = queue.removeFirst()
-            visited += 1
+        while elements.count < queue.count, elements.count < 600 {
+            let (element, depth, parent) = queue[elements.count]
+            let index = elements.count
+            elements.append(element)
+            parents.append(parent)
             let role = AX.string(element, kAXRoleAttribute)
             if role == "AXWebArea" {
                 if let frame = AX.frame(of: element), frame.width * frame.height > largestWebArea {
                     largestWebArea = frame.width * frame.height
                     webAreaFrame = frame
                     webAreaURL = AX.urlString(element, kAXURLAttribute)
+                    webAreaIndex = index
                 }
                 continue
             }
             if role == kAXTextFieldRole || role == kAXComboBoxRole {
+                if addressIndex == nil { addressIndex = index }
                 // Skip the address bar while you're typing in it.
                 if AX.bool(element, kAXFocusedAttribute) != true, let value = AX.string(element, kAXValueAttribute) {
                     addressValues.append(value)
@@ -225,9 +320,24 @@ private struct WindowScan {
             }
             if depth < 14 {
                 for child in AX.elements(element, kAXChildrenAttribute) {
-                    queue.append((child, depth + 1))
+                    queue.append((child, depth + 1, index))
                 }
             }
+        }
+
+        // The bar is the address field's outermost ancestor that doesn't also hold the page.
+        if let webAreaIndex, let addressIndex {
+            var pageBranch = Set<Int>()
+            var cursor: Int? = webAreaIndex
+            while let index = cursor {
+                pageBranch.insert(index)
+                cursor = parents[index]
+            }
+            var bar = addressIndex
+            while let parent = parents[bar], !pageBranch.contains(parent) {
+                bar = parent
+            }
+            chrome = elements[bar]
         }
     }
 

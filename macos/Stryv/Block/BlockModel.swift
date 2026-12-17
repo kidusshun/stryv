@@ -16,6 +16,8 @@ enum HelperState: Equatable {
 final class BlockModel: ObservableObject {
     static let presetMinutes = [15, 25, 45, 60, 120, 240, 480]
     static let restOfDayLabel = "Rest of day"
+    static let workdayEndHour = 18
+    static let workdayEndLabel = "Until 6 PM"
     static let defaultBlocklist = ["x.com", "twitter.com", "youtube.com", "reddit.com", "instagram.com", "facebook.com", "tiktok.com"]
 
     @Published var blocklist: [String] {
@@ -68,6 +70,17 @@ final class BlockModel: ObservableObject {
     /// Fills in the time left until midnight, like any other preset.
     func selectRestOfDay() {
         durationText = Format.duration(minutes: DurationParser.minutesUntilMidnight(from: Date()))
+    }
+
+    /// Minutes left until 6 PM today, or nil once it has passed.
+    func minutesUntilWorkdayEnd(from now: Date = Date()) -> Int? {
+        DurationParser.minutesUntil(hour: Self.workdayEndHour, from: now)
+    }
+
+    /// Fills in the time left until 6 PM, like any other preset.
+    func selectWorkdayEnd() {
+        guard let minutes = minutesUntilWorkdayEnd() else { return }
+        durationText = Format.duration(minutes: minutes)
     }
 
     /// True when the duration means "until midnight tonight".
@@ -180,27 +193,48 @@ final class BlockModel: ObservableObject {
 
     // MARK: - Countdown
 
-    /// A one-second UI tick, only while a block is active, to drive the countdowns.
-    private func updateTicker() {
-        if activeBlock != nil {
-            guard ticker == nil else { return }
-            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.tick() }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            ticker = timer
-        } else {
-            ticker?.invalidate()
-            ticker = nil
+    /// True while the popover shows the countdown with seconds. Otherwise only the menu
+    /// bar's whole minutes are on screen, so `now` moves on only when they change.
+    var showsSeconds = false {
+        didSet {
+            guard showsSeconds != oldValue else { return }
+            now = Date()
+            updateTicker()
         }
+    }
+
+    /// Moves `now` on while a block is active: every second while the popover shows the
+    /// countdown, otherwise when the menu bar's minute changes and when the block ends.
+    private func updateTicker() {
+        ticker?.invalidate()
+        ticker = nil
+        guard let block = activeBlock else { return }
+        let interval: TimeInterval
+        if showsSeconds {
+            interval = 1
+        } else {
+            // The menu bar rounds the time left up to whole minutes, so its text changes
+            // each time the time left passes a whole minute, and at the end.
+            let remaining = block.remaining(at: Date())
+            let pastMinute = remaining.truncatingRemainder(dividingBy: 60)
+            interval = (pastMinute < 0.05 ? 60 : pastMinute) + 0.05
+        }
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
+        }
+        timer.tolerance = showsSeconds ? 0.1 : 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        ticker = timer
     }
 
     private func tick() {
         now = Date()
         if activeBlock == nil {
             // The end time just passed; the daemon will confirm with a notification too.
-            updateTicker()
+            ticker = nil
             Task { await refresh() }
+        } else {
+            updateTicker()
         }
     }
 }

@@ -1,12 +1,19 @@
 import AppKit
 import CoreGraphics
+import IOKit.pwr_mgt
+import StryvCore
 
 /// Uses one deadline while the user is active and listens for input only while idle.
+/// During hands-off video or calls, it checks playback periodically instead.
 @MainActor
 final class ActivityPresenceObserver {
-    enum State: Equatable { case active, idle, suspended }
+    enum State: Equatable {
+        case active
+        /// `since` is when the user was last present, which can be minutes ago.
+        case idle(since: Date)
+        case suspended
+    }
 
-    private static let idleThreshold: TimeInterval = 5 * 60
     private static let inputMask: NSEvent.EventTypeMask = [
         .keyDown, .flagsChanged, .mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
         .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel,
@@ -14,6 +21,7 @@ final class ActivityPresenceObserver {
 
     var onChange: ((State) -> Void)?
     private var state: State = .suspended
+    private var presence = ActivityPresence()
     private var enabled = false
     private var asleep = false
     private var locked = false
@@ -69,12 +77,8 @@ final class ActivityPresenceObserver {
         timer = nil
         guard enabled, !asleep, !sessionResigned else {
             removeInputMonitors()
+            presence.suspend()
             publish(.suspended)
-            return
-        }
-        guard !locked else {
-            removeInputMonitors()
-            publish(.idle)
             return
         }
         let elapsed: TimeInterval
@@ -86,19 +90,37 @@ final class ActivityPresenceObserver {
             let commonInput: [CGEventType] = [.keyDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .scrollWheel]
             elapsed = commonInput.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0
         }
-        if elapsed >= Self.idleThreshold {
-            installInputMonitors()
-            publish(.idle)
-        } else {
+        let verdict = presence.evaluate(
+            at: Date(), secondsSinceInput: elapsed, isLocked: locked, holdsDisplayAwake: Self.frontAppHoldsDisplayAwake
+        )
+        switch verdict {
+        case .idle(let since):
+            if locked { removeInputMonitors() } else { installInputMonitors() }
+            publish(.idle(since: since))
+        case .active(let delay):
             removeInputMonitors()
             publish(.active)
-            let timer = Timer(timeInterval: max(0.25, Self.idleThreshold - elapsed), repeats: false) { [weak self] _ in
+            let timer = Timer(timeInterval: max(0.25, delay), repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated { self?.evaluate() }
             }
             timer.tolerance = 1
             RunLoop.main.add(timer, forMode: .common)
             self.timer = timer
         }
+    }
+
+    /// Video players and call apps keep the display awake while they play. Audio on its own
+    /// doesn't, and neither does a video in an app the user isn't looking at.
+    private static func frontAppHoldsDisplayAwake() -> Bool {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return false }
+        var copied: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&copied) == kIOReturnSuccess,
+              let byProcess = copied?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return false }
+        let displayTypes = [kIOPMAssertPreventUserIdleDisplaySleep, kIOPMAssertionTypeNoDisplaySleep]
+        return byProcess[NSNumber(value: app.processIdentifier)]?.contains { assertion in
+            guard let type = assertion[kIOPMAssertionTypeKey] as? String, displayTypes.contains(type) else { return false }
+            return (assertion[kIOPMAssertionLevelKey] as? Int ?? 0) != kIOPMAssertionLevelOff
+        } ?? false
     }
 
     private func installInputMonitors() {
@@ -120,6 +142,8 @@ final class ActivityPresenceObserver {
     }
 
     private func publish(_ next: State) {
+        // A break that is already running keeps its original start.
+        if case .idle = state, case .idle = next { return }
         guard state != next else { return }
         state = next
         onChange?(next)

@@ -11,6 +11,9 @@ final class TrackingModel: ObservableObject {
     @Published private(set) var activeIntent: ActivityIntent?
     @Published private(set) var revision = 0
 
+    /// Called when an intent session reaches its end time, but not when the user ends it.
+    var onIntentExpired: ((ActivityIntent) -> Void)?
+
     private struct OpenSession {
         let id = UUID().uuidString
         let startedAt: Date
@@ -31,6 +34,9 @@ final class TrackingModel: ObservableObject {
     private var preferences = ActivityPreferences()
     private var store: ActivityStore?
     private var openSession: OpenSession?
+    /// What's in front, including a blocked page that isn't being recorded. Nil while away.
+    private var foregroundActivity: ActivityIdentity?
+    private var blockedPages = BlockedPages()
     private var demoCategoryIDs: [String: String] = [:]
     private var intentTimer: Timer?
     private var permissionObservers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -72,7 +78,7 @@ final class TrackingModel: ObservableObject {
             preferences.intent = nil
             activeIntent = nil
         }
-        foreground.onChange = { [weak self] identity, time in self?.transition(to: identity, at: time) }
+        foreground.onChange = { [weak self] identity, time in self?.foregroundChanged(to: identity, at: time) }
         presence.onChange = { [weak self] state in self?.presenceChanged(state) }
         presence.start()
         watchPermissionChange(.init("com.apple.accessibility.api"), in: DistributedNotificationCenter.default())
@@ -85,6 +91,7 @@ final class TrackingModel: ObservableObject {
         running = false
         presence.stop()
         foreground.stop()
+        foregroundActivity = nil
         transition(to: nil, at: Date())
         intentTimer?.invalidate()
         intentTimer = nil
@@ -513,20 +520,53 @@ final class TrackingModel: ObservableObject {
             intentTimer = nil
             transition(to: openSession?.identity, at: intent.endsAt)
         }
+        onIntentExpired?(intent)
     }
 
     private func presenceChanged(_ state: ActivityPresenceObserver.State) {
         switch state {
         case .active:
             foreground.start()
-        case .idle:
+        case .idle(let since):
             let isBrowserExcluded = foreground.isBrowserExcluded
             foreground.stop()
-            transition(to: isBrowserExcluded ? nil : .idle, at: Date())
+            foregroundActivity = nil
+            discardActivity(after: since)
+            transition(to: isBrowserExcluded ? nil : .idle, at: since)
         case .suspended:
             foreground.stop()
+            foregroundActivity = nil
             transition(to: nil, at: Date())
         }
+    }
+
+    /// Follows the website blocker, so time on the blocked screen isn't recorded.
+    func updateBlockedPages(_ next: BlockedPages) {
+        guard blockedPages != next else { return }
+        blockedPages = next
+        // The page in front may have just become blocked or available again.
+        if let foregroundActivity { foregroundChanged(to: foregroundActivity, at: Date()) }
+    }
+
+    private func foregroundChanged(to identity: ActivityIdentity?, at date: Date) {
+        foregroundActivity = identity
+        transition(to: identity.flatMap { blockedPages.covers($0) ? nil : $0 }, at: date)
+    }
+
+    /// Window titles and pages can change on their own after the user leaves, so visits from
+    /// that time may already be saved.
+    private func discardActivity(after date: Date) {
+        if let session = openSession, session.startedAt >= date { openSession = nil }
+        guard let store, !writeFailed else { return }
+        store.discardActivity(from: date, to: Date()) { [weak self] error in
+            Task { @MainActor in
+                guard let self, self.store === store else { return }
+                self.logger.error("Couldn’t trim idle activity: \(String(reflecting: error), privacy: .private)")
+                self.writeFailed = true
+                self.refreshPermission()
+            }
+        }
+        revision &+= 1
     }
 
     private func transition(to identity: ActivityIdentity?, at date: Date) {

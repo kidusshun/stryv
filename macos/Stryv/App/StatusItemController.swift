@@ -88,6 +88,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         installContentIfNeeded()
         NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        setPopoverDisplayed(true)
         popover.contentViewController?.view.window?.makeKey()
         overlay.syncWithBlock()
         Task { await model.refresh() }
@@ -104,12 +105,20 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         }
     }
 
+    /// Per-second updates (the block countdown, the music position) only while the
+    /// popover shows them. The menu bar shows whole minutes.
+    private func setPopoverDisplayed(_ displayed: Bool) {
+        model.showsSeconds = displayed
+        player?.isDisplayed = displayed
+    }
+
     private func closePopover() {
         if popover.isShown { popover.performClose(nil) }
         removeCloseTriggers()
     }
 
     func popoverDidClose(_ notification: Notification) {
+        setPopoverDisplayed(false)
         removeCloseTriggers()
     }
 

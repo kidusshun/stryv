@@ -10,14 +10,18 @@ menu bar, shows reports in a separate dashboard, blocks websites and plays focus
   and available window titles. Close the dashboard to return to menu bar-only operation.
 - **Categorizes activity.** Settings includes editable starter categories and rules. The first
   enabled rule that matches wins. Start a timed intent session from the dashboard or menu bar
-  to change how matching activity is categorized until the session ends.
+  to change how matching activity is categorized until the session ends. A silent notification
+  appears when its time runs out.
 - **Blocks distracting websites for a set time.** You choose sites and a duration: type
   anything from `2m`, `45 min` or `1h 30m` to `1:30`, or tap a preset (1 minute to 24 hours).
   Once a block starts there is no stop button. Quitting Stryv, deleting the app, or
   restarting the Mac doesn't end it. You can only add sites to a running block.
-- **Shows a Stryv screen over blocked sites.** When the front browser tab is on a blocked
-  site, a panel covers the page with the time left and a "Close this tab" button. No
-  browser extension: it reads the browser window through macOS Accessibility.
+- **Shows a Stryv screen over blocked sites.** When the browser tab you last used is on a
+  blocked site, a panel covers the page with the time left and a "Close this tab" button.
+  It stays over the browser window while another app is in front, stacked just above that
+  window, and leaves the browser's own bars clear. In Zen's compact mode, the sidebar can
+  slide open at the window edge while the blocked screen stays in place. Stryv reads the
+  browser window through macOS Accessibility, so it works without a browser extension.
 - **Plays focus music in the menu bar.** YouTube's embed player (from `youtube-nocookie.com`,
   which keeps working while `youtube.com` is blocked) runs in an invisible window. Stryv's own
   controls drive it: play/pause, previous/next, seek, and a volume level that's remembered and
@@ -38,6 +42,12 @@ Activity tracking runs in the menu bar app and uses workspace and Accessibility 
 The local SQLite database lives at `~/Library/Application Support/Stryv/Tracking/activity.sqlite3`.
 Stryv stores app and window names and website domains. The dashboard is created and queries
 that data when opened. Tracking silently waits if Accessibility is unavailable.
+
+After five minutes without input, Stryv records a break that starts at the last input. Locking the
+screen starts one right away. Video or a call that keeps the display awake in the front app counts as
+activity. Breaks appear as gaps on the timeline and aren't part of screen time.
+
+Time in front of the blocked-site screen isn't recorded, including during an intent session.
 
 For browsers Stryv recognizes, private windows leave a gap in activity history. Stryv checks
 browser accessibility cues before collecting a visit. Zen and Firefox expose the history command
