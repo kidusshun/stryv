@@ -406,6 +406,20 @@ final class FocusPlayer: NSObject, ObservableObject {
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
+    /// Whether the popover is open. The position is reported once a second only then: the
+    /// hidden popover would otherwise redraw for nothing every second.
+    var isDisplayed = false {
+        didSet {
+            guard isDisplayed != oldValue else { return }
+            applyProgressReporting()
+        }
+    }
+
+    private func applyProgressReporting() {
+        let script = "window.stryvReportsProgress = \(isDisplayed); if (\(isDisplayed) && window.stryvPost) window.stryvPost();"
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
     private func applyVolume() {
         run("p.unMute(); p.setVolume(\(Int(volume.rounded())))")
     }
@@ -454,7 +468,10 @@ final class FocusPlayer: NSObject, ObservableObject {
         if message["ready"] as? Bool == true || videoID != previousVideo || (!wasPlaying && state == .playing) {
             applyVolume()
         }
-        if message["ready"] as? Bool == true { applyVideoQuality() }
+        if message["ready"] as? Bool == true {
+            applyVideoQuality()
+            applyProgressReporting()
+        }
     }
 
     private var unplayableMessage: String {
@@ -481,8 +498,8 @@ final class FocusPlayer: NSObject, ObservableObject {
         if source != sources[sourceIndex] { sources[sourceIndex] = source }
     }
 
-    /// Reports player events to Stryv: readiness, state changes, track changes, and the
-    /// position once a second while playing.
+    /// Reports player events to Stryv: readiness, state changes, track changes, and, while
+    /// the popover is open, the position once a second during playback.
     private static let bridgeScript = """
     (() => {
       const post = (extra) => {
@@ -517,7 +534,9 @@ final class FocusPlayer: NSObject, ObservableObject {
           post();
         });
         p.addEventListener('onError', (code) => window.webkit.messageHandlers.stryvPlayer.postMessage({ error: Number(code) }));
-        setInterval(() => { if (p.getPlayerState() === 1) post(); }, 1000);
+        // The position only matters while the popover shows it.
+        window.stryvPost = () => post();
+        setInterval(() => { if (window.stryvReportsProgress && p.getPlayerState() === 1) post(); }, 1000);
         post({ ready: true });
       };
       attach();
