@@ -16,6 +16,8 @@ enum HelperState: Equatable {
 final class BlockModel: ObservableObject {
     static let presetMinutes = [15, 25, 45, 60, 120, 240, 480]
     static let restOfDayLabel = "Rest of day"
+    static let workdayEndHour = 18
+    static let workdayEndLabel = "Until 6 PM"
     static let defaultBlocklist = ["x.com", "twitter.com", "youtube.com", "reddit.com", "instagram.com", "facebook.com", "tiktok.com"]
 
     @Published var blocklist: [String] {
@@ -68,6 +70,17 @@ final class BlockModel: ObservableObject {
     /// Fills in the time left until midnight, like any other preset.
     func selectRestOfDay() {
         durationText = Format.duration(minutes: DurationParser.minutesUntilMidnight(from: Date()))
+    }
+
+    /// Minutes left until 6 PM today, or nil once it has passed.
+    func minutesUntilWorkdayEnd(from now: Date = Date()) -> Int? {
+        DurationParser.minutesUntil(hour: Self.workdayEndHour, from: now)
+    }
+
+    /// Fills in the time left until 6 PM, like any other preset.
+    func selectWorkdayEnd() {
+        guard let minutes = minutesUntilWorkdayEnd() else { return }
+        durationText = Format.duration(minutes: minutes)
     }
 
     /// True when the duration means "until midnight tonight".

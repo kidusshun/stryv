@@ -37,6 +37,12 @@ public enum DurationParser {
         return max(1, Int((midnight.timeIntervalSince(now) / 60).rounded(.up)))
     }
 
+    /// Whole minutes until `hour`:00 today (at least 1), or nil once that time has passed.
+    public static func minutesUntil(hour: Int, from now: Date, calendar: Calendar = .current) -> Int? {
+        guard let target = calendar.date(bySettingHour: hour, minute: 0, second: 0, of: now), target > now else { return nil }
+        return max(1, Int((target.timeIntervalSince(now) / 60).rounded(.up)))
+    }
+
     /// Any positive duration in minutes, ignoring the allowed range.
     public static func parse(_ text: String) -> Int? {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
