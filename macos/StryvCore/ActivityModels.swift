@@ -172,7 +172,10 @@ public enum ActivityClassifier {
 }
 
 public struct ActivitySession: Identifiable, Sendable {
+    /// Unique among the sessions shown together. A visit counted in pieces gives each piece its own.
     public let id: String
+    /// The saved visit this session shows, for changes such as moving it to another category.
+    public let recordID: String
     public let startedAt: Date
     public let endedAt: Date
     public let appName: String
@@ -181,9 +184,14 @@ public struct ActivitySession: Identifiable, Sendable {
     public let domain: String?
     public let isBreak: Bool
     public let category: ActivityCategory
+    public let device: ActivityDeviceKind
 
-    public init(id: String, startedAt: Date, endedAt: Date, activity: ActivityIdentity, category: ActivityCategory) {
+    public init(
+        id: String, startedAt: Date, endedAt: Date, activity: ActivityIdentity, category: ActivityCategory,
+        device: ActivityDeviceKind = .mac, recordID: String? = nil
+    ) {
         self.id = id
+        self.recordID = recordID ?? id
         self.startedAt = startedAt
         self.endedAt = endedAt
         appName = activity.appName
@@ -192,6 +200,22 @@ public struct ActivitySession: Identifiable, Sendable {
         domain = activity.domain
         isBreak = activity.isBreak
         self.category = category
+        self.device = device
+    }
+
+    public var identity: ActivityIdentity {
+        ActivityIdentity(
+            appName: appName, bundleIdentifier: bundleIdentifier, windowTitle: windowTitle,
+            domain: domain, isBreak: isBreak
+        )
+    }
+
+    /// The same visit over a shorter span, keeping where it came from.
+    public func clipped(from start: Date, to end: Date, id: String? = nil) -> ActivitySession {
+        ActivitySession(
+            id: id ?? self.id, startedAt: start, endedAt: end, activity: identity, category: category,
+            device: device, recordID: recordID
+        )
     }
 }
 

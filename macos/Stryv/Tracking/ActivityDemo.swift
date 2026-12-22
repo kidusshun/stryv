@@ -50,13 +50,40 @@ enum ActivityDemo {
         Block(17, 36, 3, "Calculator", ActivityDefaults.uncategorizedID, "com.apple.calculator"),
     ]
 
+    static let phoneDeviceID = "demo-iphone"
+
+    /// iPhone use: mornings and evenings off the Mac, and a few checks during work.
+    private static let samplePhone = [
+        Block(7, 20, 18, "Instagram", "entertainment", "com.burbn.instagram"),
+        Block(7, 40, 9, "Messages", "communication", "com.apple.MobileSMS"),
+        Block(7, 52, 14, "Safari", "browsing", "com.apple.mobilesafari"),
+        Block(10, 14, 11, "TikTok", "entertainment", "com.zhiliaoapp.musically"),
+        Block(10, 26, 6, "WhatsApp", "communication", "net.whatsapp.WhatsApp"),
+        Block(12, 40, 25, "YouTube", "entertainment", "com.google.ios.youtube"),
+        Block(14, 50, 4, "Messages", "communication", "com.apple.MobileSMS"),
+        Block(18, 5, 32, "Instagram", "entertainment", "com.burbn.instagram"),
+        Block(18, 40, 7, "Maps", ActivityDefaults.uncategorizedID, "com.apple.Maps"),
+        Block(21, 10, 41, "YouTube", "entertainment", "com.google.ios.youtube"),
+    ]
+
     static func records(for interval: DateInterval, calendar: Calendar) -> [ActivityRecord] {
         let today = calendar.startOfDay(for: Date())
         guard let offset = calendar.dateComponents([.day], from: interval.start, to: today).day,
               (0...lookbackDays).contains(offset) else { return [] }
         let variation = offset % 7
         let blocks = sampleDay.dropFirst(variation * 2).dropLast(variation)
-        return blocks.enumerated().compactMap { index, block in
+        let phone = samplePhone.dropFirst(variation % 3).enumerated().compactMap { index, block -> ActivityRecord? in
+            guard let start = calendar.date(
+                bySettingHour: block.start.0, minute: block.start.1, second: 0, of: interval.start
+            ) else { return nil }
+            return ActivityRecord(
+                id: "demo-phone-\(offset)-\(index)", startedAt: start,
+                endedAt: start.addingTimeInterval(Double(block.minutes * 60)),
+                identity: ActivityIdentity(appName: block.app, bundleIdentifier: block.bundle),
+                categoryID: block.category, deviceID: phoneDeviceID
+            )
+        }
+        return phone + blocks.enumerated().compactMap { index, block in
             guard let start = calendar.date(
                 bySettingHour: block.start.0, minute: block.start.1, second: 0, of: interval.start
             ) else { return nil }

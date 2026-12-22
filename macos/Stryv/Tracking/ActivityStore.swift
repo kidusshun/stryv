@@ -21,14 +21,38 @@ struct ActivityRecord: Sendable {
     let endedAt: Date
     let identity: ActivityIdentity
     let categoryID: String
+    /// The iPhone or iPad the visit came from, by its Biome device id. Nil for this Mac.
+    var deviceID: String? = nil
+
+    var device: ActivityDeviceKind { deviceID == nil ? .mac : .phone }
 
     func session(in interval: DateInterval, categories: [String: ActivityCategory]) -> ActivitySession? {
         let start = max(startedAt, interval.start)
         let end = min(endedAt, interval.end)
         guard end > start,
               let category = categories[categoryID] ?? categories[ActivityDefaults.uncategorizedID] else { return nil }
-        return ActivitySession(id: id, startedAt: start, endedAt: end, activity: identity, category: category)
+        return ActivitySession(id: id, startedAt: start, endedAt: end, activity: identity, category: category, device: device)
     }
+}
+
+/// An iPhone or iPad whose Screen Time reaches this Mac, and what Stryv last imported from it.
+struct SyncedDevice: Sendable, Equatable {
+    let id: String
+    let name: String
+    /// The segment files' names, sizes and dates when last imported, to skip unchanged folders.
+    let signature: String?
+    let importedAt: Date?
+}
+
+struct StoredAppName: Sendable {
+    let name: String?
+    let lookedUpAt: Date
+}
+
+/// What Stryv holds from iPhones and iPads.
+struct PhoneActivitySummary: Sendable, Equatable {
+    var visits = 0
+    var latest: Date?
 }
 
 struct ActivityCategoryChange: Sendable {
@@ -94,7 +118,7 @@ final class ActivityStore: @unchecked Sendable {
             let version = try statement("PRAGMA user_version") { query in
                 try step(query) == SQLITE_ROW ? sqlite3_column_int(query, 0) : 0
             }
-            guard version <= 2 else { throw StoreError.unsupportedVersion }
+            guard version <= 3 else { throw StoreError.unsupportedVersion }
             if version == 0 {
                 try execute("""
                     BEGIN;
@@ -117,8 +141,33 @@ final class ActivityStore: @unchecked Sendable {
                     COMMIT;
                     """)
             }
-            if version < 2 { return try migrateBrowsingCategory() }
-            return try loadStoredPreferences() ?? ActivityPreferences()
+            let preferences = version < 2
+                ? try migrateBrowsingCategory() : try loadStoredPreferences() ?? ActivityPreferences()
+            if version < 3 { try migrateDevices() }
+            return preferences
+        }
+    }
+
+    /// Version 3: visits from an iPhone or iPad carry their device. Mac visits keep a null device.
+    private func migrateDevices() throws {
+        try execute("BEGIN IMMEDIATE")
+        do {
+            try execute("""
+                ALTER TABLE activity_sessions ADD COLUMN device_id TEXT;
+                CREATE INDEX IF NOT EXISTS activity_sessions_device
+                    ON activity_sessions(device_id) WHERE device_id IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS synced_devices (
+                    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, signature TEXT, imported_at REAL
+                );
+                CREATE TABLE IF NOT EXISTS app_names (
+                    bundle_identifier TEXT PRIMARY KEY NOT NULL, name TEXT, looked_up_at REAL NOT NULL
+                );
+                PRAGMA user_version = 3;
+                """)
+            try execute("COMMIT")
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
         }
     }
 
@@ -231,7 +280,7 @@ final class ActivityStore: @unchecked Sendable {
 
     private func selectReviewRecords(knownCategories: Set<String>) throws -> [ActivityRecord] {
         try reviewQuery(
-            columns: "id, started_at, ended_at, app_name, bundle_identifier, NULL, domain, is_break, category_id",
+            columns: "id, started_at, ended_at, app_name, bundle_identifier, NULL, domain, is_break, category_id, device_id",
             knownCategories: knownCategories, read: readRecords
         )
     }
@@ -355,8 +404,9 @@ final class ActivityStore: @unchecked Sendable {
         try execute("BEGIN IMMEDIATE")
         do {
             for sql in [
-                "DELETE FROM activity_sessions WHERE is_break = 0 AND started_at >= ?1 AND ended_at > ?1 AND ended_at <= ?2",
-                "UPDATE activity_sessions SET ended_at = ?1 WHERE is_break = 0 AND started_at < ?1 AND ended_at > ?1 AND ended_at <= ?2",
+                // Only this Mac's visits: idle time on the Mac says nothing about the phone.
+                "DELETE FROM activity_sessions WHERE device_id IS NULL AND is_break = 0 AND started_at >= ?1 AND ended_at > ?1 AND ended_at <= ?2",
+                "UPDATE activity_sessions SET ended_at = ?1 WHERE device_id IS NULL AND is_break = 0 AND started_at < ?1 AND ended_at > ?1 AND ended_at <= ?2",
             ] {
                 try statement(sql) { query in
                     guard sqlite3_bind_double(query, 1, start.timeIntervalSinceReferenceDate) == SQLITE_OK,
@@ -374,7 +424,7 @@ final class ActivityStore: @unchecked Sendable {
 
     private func select(in interval: DateInterval) throws -> [ActivityRecord] {
         try statement("""
-            SELECT id, started_at, ended_at, app_name, bundle_identifier, window_title, domain, is_break, category_id
+            SELECT id, started_at, ended_at, app_name, bundle_identifier, window_title, domain, is_break, category_id, device_id
             FROM activity_sessions WHERE ended_at > ? AND started_at < ? ORDER BY started_at
             """) { query in
             guard sqlite3_bind_double(query, 1, interval.start.timeIntervalSinceReferenceDate) == SQLITE_OK,
@@ -398,10 +448,151 @@ final class ActivityStore: @unchecked Sendable {
                     appName: name, bundleIdentifier: bundleID,
                     windowTitle: string(query, 5), domain: string(query, 6), isBreak: sqlite3_column_int(query, 7) == 1
                 ),
-                categoryID: categoryID
+                categoryID: categoryID,
+                deviceID: string(query, 9)
             ))
         }
         return records
+    }
+
+    // MARK: iPhone and iPad
+
+    func syncedDevices() throws -> [SyncedDevice] {
+        try queue.sync {
+            try statement("SELECT id, name, signature, imported_at FROM synced_devices ORDER BY name") { query in
+                var devices: [SyncedDevice] = []
+                while try step(query) == SQLITE_ROW {
+                    guard let id = string(query, 0), let name = string(query, 1) else { continue }
+                    devices.append(SyncedDevice(
+                        id: id, name: name, signature: string(query, 2), importedAt: date(query, 3)
+                    ))
+                }
+                return devices
+            }
+        }
+    }
+
+    /// Saves one device's sessions and the state of its files in one transaction. A session
+    /// imported before keeps its category, so a visit the user moved stays moved. Its end and
+    /// name follow the newest read.
+    func importPhoneSessions(_ records: [ActivityRecord], device: SyncedDevice) throws {
+        try queue.sync {
+            try execute("BEGIN IMMEDIATE")
+            do {
+                try statement("""
+                    INSERT INTO activity_sessions
+                        (id, started_at, ended_at, app_name, bundle_identifier, window_title, domain, is_break, category_id, device_id)
+                    VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, 0, ?6, ?7)
+                    ON CONFLICT(id) DO UPDATE SET ended_at = excluded.ended_at, app_name = excluded.app_name
+                    """) { query in
+                    for record in records {
+                        try bind(record.id, to: query, at: 1)
+                        guard sqlite3_bind_double(query, 2, record.startedAt.timeIntervalSinceReferenceDate) == SQLITE_OK,
+                              sqlite3_bind_double(query, 3, record.endedAt.timeIntervalSinceReferenceDate) == SQLITE_OK
+                        else { throw databaseError }
+                        try bind(record.identity.appName, to: query, at: 4)
+                        try bind(record.identity.bundleIdentifier, to: query, at: 5)
+                        try bind(record.categoryID, to: query, at: 6)
+                        try bind(device.id, to: query, at: 7)
+                        _ = try step(query)
+                        guard sqlite3_reset(query) == SQLITE_OK else { throw databaseError }
+                    }
+                }
+                // Screens Stryv no longer counts, such as Control Center, leave earlier imports too.
+                let ignored = PhoneAppFocus.ignoredBundleIdentifiers.sorted()
+                let placeholders = Array(repeating: "?", count: ignored.count).joined(separator: ", ")
+                try statement("""
+                    DELETE FROM activity_sessions WHERE device_id = ?1
+                      AND (bundle_identifier LIKE 'com.apple.springboard.%' OR bundle_identifier IN (\(placeholders)))
+                    """) { query in
+                    try bind(device.id, to: query, at: 1)
+                    for (index, bundle) in ignored.enumerated() { try bind(bundle, to: query, at: Int32(index + 2)) }
+                    _ = try step(query)
+                }
+                try statement("REPLACE INTO synced_devices (id, name, signature, imported_at) VALUES (?, ?, ?, ?)") { query in
+                    try bind(device.id, to: query, at: 1)
+                    try bind(device.name, to: query, at: 2)
+                    try bind(device.signature, to: query, at: 3)
+                    guard sqlite3_bind_double(query, 4, (device.importedAt ?? Date()).timeIntervalSinceReferenceDate) == SQLITE_OK
+                    else { throw databaseError }
+                    _ = try step(query)
+                }
+                try execute("COMMIT")
+            } catch {
+                try? execute("ROLLBACK")
+                throw error
+            }
+        }
+    }
+
+    func phoneActivitySummary() throws -> PhoneActivitySummary {
+        try queue.sync {
+            try statement("SELECT count(*), max(ended_at) FROM activity_sessions WHERE device_id IS NOT NULL") { query in
+                guard try step(query) == SQLITE_ROW else { return PhoneActivitySummary() }
+                return PhoneActivitySummary(visits: Int(sqlite3_column_int64(query, 0)), latest: date(query, 1))
+            }
+        }
+    }
+
+    /// Removes everything imported from iPhones and iPads, and what Stryv knew about them.
+    func deletePhoneActivity() throws {
+        try queue.sync {
+            try execute("BEGIN IMMEDIATE")
+            do {
+                try execute("DELETE FROM activity_sessions WHERE device_id IS NOT NULL; DELETE FROM synced_devices;")
+                try execute("COMMIT")
+            } catch {
+                try? execute("ROLLBACK")
+                throw error
+            }
+        }
+    }
+
+    /// Names found for bundle ids, and bundle ids looked up without finding one (a nil name).
+    func appNames() throws -> [String: StoredAppName] {
+        try queue.sync {
+            try statement("SELECT bundle_identifier, name, looked_up_at FROM app_names") { query in
+                var names: [String: StoredAppName] = [:]
+                while try step(query) == SQLITE_ROW {
+                    guard let bundle = string(query, 0), let lookedUpAt = date(query, 2) else { continue }
+                    names[bundle] = StoredAppName(name: string(query, 1), lookedUpAt: lookedUpAt)
+                }
+                return names
+            }
+        }
+    }
+
+    /// Remembers a lookup, and renames the bundle's iPhone and iPad visits when it found a name.
+    func saveAppName(_ name: String?, for bundleIdentifier: String, at date: Date) throws {
+        try queue.sync {
+            try execute("BEGIN IMMEDIATE")
+            do {
+                try statement("REPLACE INTO app_names (bundle_identifier, name, looked_up_at) VALUES (?, ?, ?)") { query in
+                    try bind(bundleIdentifier, to: query, at: 1)
+                    try bind(name, to: query, at: 2)
+                    guard sqlite3_bind_double(query, 3, date.timeIntervalSinceReferenceDate) == SQLITE_OK else { throw databaseError }
+                    _ = try step(query)
+                }
+                if let name {
+                    try statement("""
+                        UPDATE activity_sessions SET app_name = ?1 WHERE device_id IS NOT NULL AND bundle_identifier = ?2
+                        """) { query in
+                        try bind(name, to: query, at: 1)
+                        try bind(bundleIdentifier, to: query, at: 2)
+                        _ = try step(query)
+                    }
+                }
+                try execute("COMMIT")
+            } catch {
+                try? execute("ROLLBACK")
+                throw error
+            }
+        }
+    }
+
+    private func date(_ query: OpaquePointer, _ index: Int32) -> Date? {
+        sqlite3_column_type(query, index) == SQLITE_NULL
+            ? nil : Date(timeIntervalSinceReferenceDate: sqlite3_column_double(query, index))
     }
 
     private func execute(_ sql: String) throws {

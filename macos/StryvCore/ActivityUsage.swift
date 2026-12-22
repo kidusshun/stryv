@@ -25,6 +25,12 @@ public struct ActivityUsage: Identifiable, Sendable {
     public let category: ActivityCategory
     public let sessions: [ActivitySession]
     public let entries: [ActivityUsageEntry]
+
+    /// The device every session came from, or nil when they came from more than one.
+    public var device: ActivityDeviceKind? {
+        guard let first = sessions.first?.device else { return nil }
+        return sessions.allSatisfy { $0.device == first } ? first : nil
+    }
 }
 
 public enum ActivityUsageEntryID: Hashable, Sendable {

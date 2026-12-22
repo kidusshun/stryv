@@ -10,8 +10,12 @@ struct TimelinePanel: View {
     let status: TrackingStatus
     @Binding var selectedBlockID: String?
     let focusedCategoryID: String?
+    var devices: ActivityDeviceFilter = .mac
 
     static let hourHeight: CGFloat = 60
+    /// The phone's share of the width when the Mac and the phone each have a lane.
+    private static let phoneLaneShare: CGFloat = 0.38
+    private static let laneSpacing: CGFloat = 8
     /// Shortest a block is drawn, so a brief one stays visible and clickable.
     private static let minimumBlockHeight: CGFloat = 5
     private static let gutter: CGFloat = 52
@@ -35,7 +39,14 @@ struct TimelinePanel: View {
             DayRibbon(layout: layout, isToday: isToday, focusedCategoryID: focusedCategoryID, selectedBlockID: $selectedBlockID)
                 .padding(.horizontal, 18)
                 .padding(.top, 14)
-                .padding(.bottom, 12)
+                .padding(.bottom, showsLaneTitles ? 8 : 12)
+
+            if let layout, showsLaneTitles {
+                laneTitles(layout)
+                    .padding(.leading, Self.gutter + 8)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 8)
+            }
 
             DashHairline()
 
@@ -68,25 +79,54 @@ struct TimelinePanel: View {
         .padding(.bottom, 24)
     }
 
-    /// Blocks placed so they never overlap, even when short ones need their minimum height.
+    private var showsLaneTitles: Bool { (layout?.lanes.count ?? 0) > 1 }
+
+    /// Where each lane sits across the width: the Mac wide on the left, the phone narrower on the right.
+    private static func laneFrames(count: Int, width: CGFloat) -> [(x: CGFloat, width: CGFloat)] {
+        guard count > 1 else { return [(0, width)] }
+        let phone = ((width - laneSpacing) * phoneLaneShare).rounded()
+        return [(0, width - laneSpacing - phone), (width - phone, phone)]
+    }
+
+    private func laneTitles(_ layout: DayLayout) -> some View {
+        GeometryReader { geometry in
+            let frames = Self.laneFrames(count: layout.lanes.count, width: geometry.size.width)
+            ForEach(Array(layout.lanes.enumerated()), id: \.element.id) { index, lane in
+                Label(lane.title, systemImage: lane.device == .phone ? "iphone" : "laptopcomputer")
+                    .font(DashFont.captionStrong)
+                    .foregroundStyle(Dash.textSecondary)
+                    .frame(width: frames[index].width, alignment: .leading)
+                    .offset(x: frames[index].x)
+            }
+        }
+        .frame(height: 14)
+        .accessibilityHidden(true)
+    }
+
+    /// Each lane's blocks, placed so they never overlap, even when short ones need their
+    /// minimum height.
     private func blocks(_ layout: DayLayout) -> some View {
-        let frames = ActivityTimeline.frames(
-            for: layout.blocks, dayStart: layout.dayStart, pointsPerHour: Double(Self.hourHeight),
-            minimumHeight: Double(Self.minimumBlockHeight), spacing: 1
-        )
-        return GeometryReader { geometry in
-            ForEach(Array(layout.blocks.enumerated()), id: \.element.id) { index, block in
-                let frame = frames[index]
-                TimelineBlockView(
-                    block: block,
-                    height: CGFloat(frame.height),
-                    isSelected: selectedBlockID == block.id,
-                    focusedCategoryID: focusedCategoryID
-                ) {
-                    selectedBlockID = selectedBlockID == block.id ? nil : block.id
+        GeometryReader { geometry in
+            let laneFrames = Self.laneFrames(count: layout.lanes.count, width: geometry.size.width)
+            ForEach(Array(layout.lanes.enumerated()), id: \.element.id) { laneIndex, lane in
+                let frames = ActivityTimeline.frames(
+                    for: lane.blocks, dayStart: layout.dayStart, pointsPerHour: Double(Self.hourHeight),
+                    minimumHeight: Double(Self.minimumBlockHeight), spacing: 1
+                )
+                ForEach(Array(lane.blocks.enumerated()), id: \.element.id) { index, block in
+                    let frame = frames[index]
+                    TimelineBlockView(
+                        block: block,
+                        height: CGFloat(frame.height),
+                        isSelected: selectedBlockID == block.id,
+                        focusedCategoryID: focusedCategoryID,
+                        device: layout.lanes.count > 1 ? lane.title : nil
+                    ) {
+                        selectedBlockID = selectedBlockID == block.id ? nil : block.id
+                    }
+                    .frame(width: laneFrames[laneIndex].width, height: CGFloat(frame.height))
+                    .offset(x: laneFrames[laneIndex].x, y: CGFloat(frame.top))
                 }
-                .frame(width: geometry.size.width, height: CGFloat(frame.height))
-                .offset(y: CGFloat(frame.top))
             }
         }
     }
@@ -118,10 +158,14 @@ struct TimelinePanel: View {
     }
 
     private var emptyTitle: String {
-        isToday ? "Nothing tracked yet today" : "Nothing tracked on this day"
+        if devices == .phone { return isToday ? "No iPhone activity yet today" : "No iPhone activity on this day" }
+        return isToday ? "Nothing tracked yet today" : "Nothing tracked on this day"
     }
 
     private var emptyMessage: String {
+        if devices == .phone {
+            return "iPhone Screen Time reaches this Mac through iCloud, sometimes hours later."
+        }
         guard isToday else { return "Stryv wasn't recording, or you were away from the Mac." }
         switch status {
         case .paused: return "Tracking is paused. Resume it from the sidebar."
@@ -213,6 +257,8 @@ private struct TimelineBlockView: View {
     let height: CGFloat
     let isSelected: Bool
     let focusedCategoryID: String?
+    /// The lane's device, spoken when the timeline shows more than one.
+    var device: String? = nil
     let action: () -> Void
     @State private var hovering = false
 
@@ -415,6 +461,11 @@ private struct TimelineBlockView: View {
     }
 
     private var accessibilityText: String {
+        let text = spokenBlock
+        return device.map { "\($0): \(text)" } ?? text
+    }
+
+    private var spokenBlock: String {
         let range = DashFormat.range(block.start, block.end)
         let tracked = DashFormat.spoken(block.trackedSeconds)
         guard block.isMixed else { return "\(block.category.name), \(range), \(tracked). \(appSummary)" }
@@ -440,14 +491,19 @@ private struct DayRibbon: View {
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(Color.white.opacity(0.04))
                     if let layout {
-                        ForEach(layout.blocks) { block in
-                            let x = CGFloat(block.start.timeIntervalSince(layout.dayStart) / 86_400) * width
-                            let w = max(1.5, CGFloat(block.span / 86_400) * width)
-                            Rectangle()
-                                .fill(color(for: block))
-                                .opacity(opacity(for: block))
-                                .frame(width: w)
-                                .offset(x: x)
+                        // With two lanes, the Mac takes the top row and the phone the bottom one.
+                        let rows = CGFloat(max(1, layout.lanes.count))
+                        let rowHeight = (geometry.size.height - (rows - 1) * 2) / rows
+                        ForEach(Array(layout.lanes.enumerated()), id: \.element.id) { row, lane in
+                            ForEach(lane.blocks) { block in
+                                let x = CGFloat(block.start.timeIntervalSince(layout.dayStart) / 86_400) * width
+                                let w = max(1.5, CGFloat(block.span / 86_400) * width)
+                                Rectangle()
+                                    .fill(color(for: block))
+                                    .opacity(opacity(for: block))
+                                    .frame(width: w, height: rowHeight)
+                                    .offset(x: x, y: CGFloat(row) * (rowHeight + 2) - (geometry.size.height - rowHeight) / 2)
+                            }
                         }
                         if isToday {
                             TimelineView(.everyMinute) { context in
@@ -495,7 +551,9 @@ private struct DayRibbon: View {
     }
 
     private var summary: String {
-        guard let layout, let first = layout.blocks.first, let last = layout.blocks.last else { return "No activity" }
-        return "Active from \(DashFormat.time(first.start)) to \(DashFormat.time(last.end)), \(layout.blocks.count) blocks"
+        guard let layout, let first = layout.blocks.map(\.start).min(), let last = layout.blocks.map(\.end).max() else {
+            return "No activity"
+        }
+        return "Active from \(DashFormat.time(first)) to \(DashFormat.time(last)), \(layout.blocks.count) blocks"
     }
 }

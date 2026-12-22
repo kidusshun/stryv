@@ -7,6 +7,7 @@ enum DashboardPage: String, CaseIterable, Identifiable {
     case uncategorized
     case categories
     case rules
+    case iphone
 
     var id: String { rawValue }
 
@@ -16,6 +17,7 @@ enum DashboardPage: String, CaseIterable, Identifiable {
         case .uncategorized: "Uncategorized"
         case .categories: "Categories"
         case .rules: "Rules"
+        case .iphone: "iPhone"
         }
     }
 
@@ -25,6 +27,7 @@ enum DashboardPage: String, CaseIterable, Identifiable {
         case .uncategorized: "tray"
         case .categories: "square.stack.3d.up"
         case .rules: "list.bullet.rectangle"
+        case .iphone: "iphone"
         }
     }
 }
@@ -51,6 +54,8 @@ final class DashboardNavigation: ObservableObject {
     /// The day shown, and in week scope, a day in the week shown.
     @Published var date = Calendar.current.startOfDay(for: Date())
     @Published var calendarScope: CalendarScope = .day
+    /// The devices the calendar counts, once iPhone activity is in Stryv.
+    @Published var deviceFilter: ActivityDeviceFilter = .all
     /// The category the week chart shows on its own, open in the week's report.
     @Published var weekCategoryID: String?
     /// The app or website the week chart shows on its own. Within `weekCategoryID` when set.
@@ -119,6 +124,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         tracking.refreshPermission()
+        tracking.phone.sync()
     }
 
     func close() {
@@ -128,6 +134,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     private func makeWindow() -> NSWindow {
         let root = DashboardRootView()
             .environmentObject(tracking)
+            .environmentObject(tracking.phone)
             .environmentObject(navigation)
             .environment(\.colorScheme, .dark)
             .preferredColorScheme(.dark)
@@ -269,10 +276,11 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         let today = Calendar.current.startOfDay(for: Date())
         func page(
             _ name: String, _ page: DashboardPage, _ detail: ActivityUsageID? = nil,
-            mode: DailyReportMode = .categories, block: String? = nil
+            mode: DailyReportMode = .categories, block: String? = nil, devices: ActivityDeviceFilter = .all
         ) -> Shot {
             Shot(name: name) {
                 navigation.page = page
+                navigation.deviceFilter = devices
                 navigation.calendarScope = .day
                 navigation.date = today
                 navigation.weekCategoryID = nil
@@ -282,13 +290,19 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
                 navigation.selectedBlockID = block
             }
         }
-        var shots = [page("today", .today), page("today-apps", .today, mode: .appsAndSites)]
+        var shots = [
+            page("today", .today), page("today-apps", .today, mode: .appsAndSites),
+            page("today-mac", .today, devices: .mac), page("today-iphone", .today, mode: .appsAndSites, devices: .phone),
+        ]
         if let day {
             let longest = DayLayout(day: day).blocks.max { $0.trackedSeconds < $1.trackedSeconds }
             if let longest { shots.append(page("today-block", .today, block: longest.id)) }
         }
         shots += weekShots(week)
-        shots += [page("uncategorized", .uncategorized), page("categories", .categories), page("rules", .rules)]
+        shots += [
+            page("uncategorized", .uncategorized), page("categories", .categories), page("rules", .rules),
+            page("iphone", .iphone),
+        ]
         if let day {
             let usage = ActivityUsageDay(sessions: day.sessions)
             let browser = usage.apps

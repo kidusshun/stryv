@@ -19,7 +19,33 @@ struct UsageTile: View {
                 .accessibilityHidden(true)
         } else {
             AppInitial(name: item.name, color: item.category.color, size: size)
+                .overlay(alignment: .bottomTrailing) {
+                    if item.device == .phone { PhoneBadge(size: size) }
+                }
         }
+    }
+}
+
+extension ActivityUsage {
+    /// The name as VoiceOver reads it, saying when the app was used on an iPhone.
+    var spokenName: String { device == .phone ? "\(name), on iPhone" : name }
+}
+
+/// A small phone on a tile: this app was used on an iPhone or iPad, not on the Mac.
+struct PhoneBadge: View {
+    var size: CGFloat = 20
+
+    var body: some View {
+        let side = max(12, size * 0.6)
+        Image(systemName: "iphone")
+            .font(.system(size: side * 0.66, weight: .semibold))
+            .foregroundStyle(Dash.textPrimary)
+            .frame(width: side, height: side)
+            .background(Circle().fill(Color(hex: 0x3A3A40)))
+            .overlay(Circle().strokeBorder(Dash.canvas, lineWidth: 1.5))
+            .offset(x: side * 0.35, y: side * 0.35)
+            .help("Used on iPhone")
+            .accessibilityHidden(true)
     }
 }
 
@@ -84,7 +110,7 @@ struct UsageRow: View {
         .onHover { hovering = $0 }
         .help(item.id.isWebsite ? "See each page and visit on \(item.name)" : "See each \(item.name) window and visit")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(caption.map { "\(item.name), \($0)" } ?? item.name)
+        .accessibilityLabel(caption.map { "\(item.spokenName), \($0)" } ?? item.spokenName)
         .accessibilityValue("\(DashFormat.spoken(item.seconds)), \(item.category.name)")
         .accessibilityHint("Shows each visit on this day")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)

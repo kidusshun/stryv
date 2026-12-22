@@ -729,7 +729,7 @@ private struct CategoryItemRow: View {
         .onHover { hovering = $0 }
         .help(helpText)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isOutsideSites ? "\(item.name), outside websites" : item.name)
+        .accessibilityLabel(isOutsideSites ? "\(item.spokenName), outside websites" : item.spokenName)
         .accessibilityValue(
             "\(DashFormat.spoken(item.seconds)) in \(category.name)\(scope == .week ? " this week" : ""), "
                 + "\(DashFormat.percent(share)) of the category"
@@ -816,7 +816,7 @@ private struct ReportUsageRow: View {
         .onHover { hovering = $0 }
         .help(helpText)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(isOutsideSites ? "\(item.name), outside websites" : item.name)
+        .accessibilityLabel(isOutsideSites ? "\(item.spokenName), outside websites" : item.spokenName)
         .accessibilityValue(
             "\(DashFormat.spoken(item.seconds))\(scope == .week ? " this week" : ""), "
                 + "\(DashFormat.percent(share)), \(item.category.name)"
