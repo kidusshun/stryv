@@ -781,7 +781,7 @@ struct CategoryChangeView: View {
                 switch scope {
                 case .visit:
                     guard let visit = request.visit else { return }
-                    try await tracking.moveVisit(id: visit.id, categoryID: category.id)
+                    try await tracking.moveVisit(id: visit.recordID, categoryID: category.id)
                 case .rule:
                     guard let target, let pattern else { return }
                     try await tracking.saveCategoryRule(

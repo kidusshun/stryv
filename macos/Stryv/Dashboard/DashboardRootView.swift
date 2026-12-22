@@ -26,6 +26,7 @@ struct DashboardRootView: View {
                 case .uncategorized: UncategorizedReviewView()
                 case .categories: CategoriesSettingsView()
                 case .rules: RulesSettingsView()
+                case .iphone: PhoneSettingsView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -110,6 +111,7 @@ private struct DashboardSidebar: View {
             VStack(alignment: .leading, spacing: 2) {
                 SidebarItem(page: .categories, shortcut: "2")
                 SidebarItem(page: .rules, shortcut: "3")
+                SidebarItem(page: .iphone, shortcut: "4")
             }
             .padding(.horizontal, 10)
 

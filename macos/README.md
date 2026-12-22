@@ -12,6 +12,10 @@ menu bar, shows reports in a separate dashboard, blocks websites and plays focus
   enabled rule that matches wins. Start a timed intent session from the dashboard or menu bar
   to change how matching activity is categorized until the session ends. A silent notification
   appears when its time runs out.
+- **Includes your iPhone's Screen Time.** Turn it on under Settings → iPhone. The calendar
+  can then count all devices, only the Mac, or only the iPhone. iPhone use gets its own lane
+  on the timeline. With all devices, time on both at once counts once, as iPhone time. See
+  [iPhone Screen Time](#iphone-screen-time).
 - **Blocks distracting websites for a set time.** You choose sites and a duration: type
   anything from `2m`, `45 min` or `1h 30m` to `1:30`, or tap a preset (1 minute to 24 hours).
   Once a block starts there is no stop button. Quitting Stryv, deleting the app, or
@@ -54,6 +58,36 @@ browser accessibility cues before collecting a visit. Zen and Firefox expose the
 even with the toolbar hidden. If Stryv cannot identify a window as regular browsing, it skips the
 visit. Tracking resumes with regular activity.
 
+### iPhone Screen Time
+
+There's no iPhone app, and no paid developer account is needed. With **Share Across Devices**
+on in Screen Time on both devices, iCloud copies the iPhone's app use to the Mac. It lands in
+Biome, at `~/Library/Biome/streams/restricted/App.InFocus/remote/<device>/`, as SEGB files.
+Each file holds protobuf events of an app gaining or losing focus. Biome's `sync/sync.db`
+names each device.
+
+`PhoneSync` checks every 5 minutes while syncing is on, and when the dashboard opens. It
+reads only the files that are new or changed since the last import, and the file before
+them, where an app still open at its end closes in the next. `SEGBFile` and
+`PhoneAppFocus` in `StryvCore` turn the files into closed app sessions. Home Screen time
+and stretches over 4 hours are left out. Each session is saved in `activity_sessions` with
+the device's id in `device_id`, which is null for Mac visits. Its id comes from the device,
+app and start, so reading a file again updates a session instead of adding a copy. A session
+keeps the category it was given, so a visit you moved stays moved. Idle trimming only
+touches Mac visits. Intent sessions only apply to the Mac.
+
+Turning it on adds rules for common iPhone apps after your own rules. Biome only records
+bundle ids. Names come from a built-in table, the same app installed on the Mac, or the App
+Store's public lookup (`itunes.apple.com/lookup`, sending the bundle id and region; this can
+be turned off). Failing those, the name is guessed from the bundle id.
+
+Limits: macOS protects Biome, so Stryv needs **Full Disk Access**. Data arrives whenever
+iCloud syncs it, sometimes hours later. Apple keeps about four weeks. Stryv keeps what it has
+imported. The format isn't documented by Apple, so a macOS update could change it.
+Websites visited on the iPhone aren't available, only the browser app. Format details are
+from [ccl-segb](https://github.com/cclgroupltd/ccl-segb) and
+[nichtlegacy/screentime](https://github.com/nichtlegacy/screentime).
+
 The existing blocking helper has a separate role:
 
 ```
@@ -93,7 +127,7 @@ What it doesn't stop: an admin can unload the daemon and edit `/etc/hosts` by ha
 | Path | What |
 |---|---|
 | `project.yml` | XcodeGen project definition (the `.xcodeproj` is generated, not committed) |
-| `StryvCore/` | Shared logic: activity classification, block engine, domain rules, XPC protocol, playlists and videos |
+| `StryvCore/` | Shared logic: activity classification, iPhone Screen Time parsing, block engine, domain rules, XPC protocol, playlists and videos |
 | `StryvBlockd/` | Root daemon: XPC listener and event sources |
 | `Stryv/` | The app: dashboard, activity tracker, menu bar popover, daemon client and installer, browser overlay, focus music |
 | `StryvCoreTests/` | Swift Testing tests for the engine (temporary files and fake clocks, no root) |

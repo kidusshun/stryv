@@ -5,10 +5,29 @@ import StryvCore
 /// switched often. See `ActivityTimeline`.
 typealias TimelineBlock = ActivityTimelineBlock
 
+/// One device's column on the timeline. Each lane groups its own blocks, so the Mac and the
+/// phone never merge into one block when used at the same time.
+struct TimelineLane: Identifiable {
+    let device: ActivityDeviceKind
+    let blocks: [TimelineBlock]
+
+    var id: ActivityDeviceKind { device }
+
+    var title: String {
+        switch device {
+        case .mac: "Mac"
+        case .phone: "iPhone"
+        }
+    }
+}
+
 /// Derived, display-only views of one day's data.
 struct DayLayout {
     let dayStart: Date
     let dayEnd: Date
+    /// The Mac first, then the phone. Only devices with activity that day.
+    let lanes: [TimelineLane]
+    /// Every lane's blocks.
     let blocks: [TimelineBlock]
     let trackedSeconds: TimeInterval
     /// Active usage by category, app, and site.
@@ -28,7 +47,14 @@ struct DayLayout {
         let sessions = day.sessions
             .filter { $0.endedAt > $0.startedAt }
             .sorted { $0.startedAt < $1.startedAt }
-        blocks = ActivityTimeline.blocks(for: sessions, dayStart: start, dayEnd: end, ongoingSessionID: ongoingSessionID)
+        lanes = [ActivityDeviceKind.mac, .phone].compactMap { device in
+            let laneSessions = sessions.filter { $0.device == device && !$0.isBreak }
+            guard !laneSessions.isEmpty else { return nil }
+            return TimelineLane(device: device, blocks: ActivityTimeline.blocks(
+                for: laneSessions, dayStart: start, dayEnd: end, ongoingSessionID: day.ongoingSessionID
+            ))
+        }
+        blocks = lanes.flatMap(\.blocks)
         trackedSeconds = day.totals.reduce(0) { $0 + max(0, $1.seconds) }
         usage = ActivityUsageDay(sessions: sessions)
         activeSeconds = usage.activeTotals.reduce(0) { $0 + $1.seconds }
@@ -41,7 +67,7 @@ struct DayLayout {
 
     /// Hours worth showing first: from an hour before the first activity.
     var firstActiveHour: Int? {
-        guard let first = blocks.first else { return nil }
-        return max(0, Calendar.current.component(.hour, from: first.start) - 1)
+        guard let first = blocks.map(\.start).min() else { return nil }
+        return max(0, Calendar.current.component(.hour, from: first) - 1)
     }
 }

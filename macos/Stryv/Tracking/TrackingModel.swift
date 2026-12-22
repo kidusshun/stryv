@@ -13,6 +13,8 @@ final class TrackingModel: ObservableObject {
 
     /// Called when an intent session reaches its end time, but not when the user ends it.
     var onIntentExpired: ((ActivityIntent) -> Void)?
+    /// iPhone and iPad Screen Time, imported into the same history.
+    let phone: PhoneSync
 
     private struct OpenSession {
         let id = UUID().uuidString
@@ -45,6 +47,7 @@ final class TrackingModel: ObservableObject {
 
     init(reviewMode: Bool = false) {
         self.reviewMode = reviewMode
+        phone = PhoneSync(reviewMode: reviewMode)
     }
 
     func start() {
@@ -84,6 +87,28 @@ final class TrackingModel: ObservableObject {
         watchPermissionChange(.init("com.apple.accessibility.api"), in: DistributedNotificationCenter.default())
         watchPermissionChange(NSApplication.didBecomeActiveNotification, in: .default)
         refreshPermission()
+        phone.classificationContext = { [weak self] in
+            (self?.rules ?? [], self?.preferences.browsingCategoryID)
+        }
+        phone.onActivityChanged = { [weak self] in self?.revision &+= 1 }
+        phone.onFirstEnable = { [weak self] in self?.addPhoneStarterRules() }
+        if let store { phone.attach(store) }
+    }
+
+    /// Adds rules for common iPhone apps after the user's own, so theirs keep precedence.
+    private func addPhoneStarterRules() {
+        var next = preferences
+        let existing = Set(next.rules.map(\.id))
+        let patterns = Set(next.rules.filter { $0.field == .bundleIdentifier }.map { $0.pattern.lowercased() })
+        let added = PhoneApps.starterRules(categories: next.categories, browsingCategoryID: next.browsingCategoryID)
+            .filter { !existing.contains($0.id) && !patterns.contains($0.pattern.lowercased()) }
+        guard !added.isEmpty else { return }
+        next.rules.append(contentsOf: added)
+        do {
+            try apply(next)
+        } catch {
+            logger.error("Couldn’t add iPhone rules: \(String(reflecting: error), privacy: .private)")
+        }
     }
 
     func stop() {
@@ -97,6 +122,7 @@ final class TrackingModel: ObservableObject {
         intentTimer = nil
         for (center, observer) in permissionObservers { center.removeObserver(observer) }
         permissionObservers.removeAll()
+        phone.detach()
         store?.flush()
         store = nil
     }
@@ -130,18 +156,19 @@ final class TrackingModel: ObservableObject {
         refreshPermission()
     }
 
-    func day(for date: Date) async throws -> ActivityDay {
+    func day(for date: Date, devices: ActivityDeviceFilter = .all) async throws -> ActivityDay {
         let calendar = Calendar.current
         guard let interval = calendar.dateInterval(of: .day, for: date) else { throw TrackingError.invalidDate }
         let byID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
         let (records, ongoingSessionID) = try await activityRecords(in: interval, asOf: Date())
+        let sessions = devices.sessions(records.compactMap { $0.session(in: interval, categories: byID) })
         return ActivityDay(
-            date: interval.start, sessions: records.compactMap { $0.session(in: interval, categories: byID) },
-            ongoingSessionID: ongoingSessionID
+            date: interval.start, sessions: sessions,
+            ongoingSessionID: sessions.contains { $0.id == ongoingSessionID } ? ongoingSessionID : nil
         )
     }
 
-    func week(containing date: Date) async throws -> ActivityWeek {
+    func week(containing date: Date, devices: ActivityDeviceFilter = .all) async throws -> ActivityWeek {
         let calendar = Calendar.current
         guard let interval = calendar.dateInterval(of: .weekOfYear, for: date) else { throw TrackingError.invalidDate }
         let byID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
@@ -153,7 +180,7 @@ final class TrackingModel: ObservableObject {
             ? calendar.dateInterval(of: .day, for: now)?.end.addingTimeInterval(-1) ?? now
             : now
         return ActivityWeek(
-            interval: interval, sessions: records.compactMap { $0.session(in: interval, categories: byID) },
+            interval: interval, sessions: devices.sessions(records.compactMap { $0.session(in: interval, categories: byID) }),
             asOf: asOf, calendar: calendar
         )
     }
@@ -469,7 +496,7 @@ final class TrackingModel: ObservableObject {
             guard let categoryID = demoCategoryIDs[record.id] else { return record }
             return ActivityRecord(
                 id: record.id, startedAt: record.startedAt, endedAt: record.endedAt,
-                identity: record.identity, categoryID: categoryID
+                identity: record.identity, categoryID: categoryID, deviceID: record.deviceID
             )
         }
     }

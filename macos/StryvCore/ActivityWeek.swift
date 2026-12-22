@@ -76,13 +76,6 @@ public struct ActivityWeek: Sendable {
         let end = min(session.endedAt, end)
         guard start < end else { return nil }
         if start == session.startedAt, end == session.endedAt { return session }
-        return ActivitySession(
-            id: session.id, startedAt: start, endedAt: end,
-            activity: ActivityIdentity(
-                appName: session.appName, bundleIdentifier: session.bundleIdentifier,
-                windowTitle: session.windowTitle, domain: session.domain, isBreak: session.isBreak
-            ),
-            category: session.category
-        )
+        return session.clipped(from: start, to: end)
     }
 }

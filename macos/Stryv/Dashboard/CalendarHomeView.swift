@@ -5,6 +5,7 @@ import StryvCore
 /// day's timeline or the week's chart, with the same screen-time report beside either.
 struct CalendarHomeView: View {
     @EnvironmentObject private var tracking: TrackingModel
+    @EnvironmentObject private var phone: PhoneSync
     @EnvironmentObject private var navigation: DashboardNavigation
 
     @State private var layout: DayLayout?
@@ -19,8 +20,14 @@ struct CalendarHomeView: View {
     private struct LoadKey: Equatable {
         let date: Date
         let scope: CalendarScope
+        let devices: ActivityDeviceFilter
         let revision: Int
     }
+
+    /// The filter only appears once there's iPhone activity to filter. Until then it counts the Mac.
+    private var hasPhoneActivity: Bool { phone.isEnabled || phone.summary.visits > 0 }
+
+    private var devices: ActivityDeviceFilter { hasPhoneActivity ? navigation.deviceFilter : .all }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -48,7 +55,7 @@ struct CalendarHomeView: View {
                 report
             }
         }
-        .task(id: LoadKey(date: navigation.date, scope: navigation.calendarScope, revision: tracking.revision)) {
+        .task(id: LoadKey(date: navigation.date, scope: navigation.calendarScope, devices: devices, revision: tracking.revision)) {
             switch navigation.calendarScope {
             case .day: await load()
             case .week: await loadWeek()
@@ -84,7 +91,8 @@ struct CalendarHomeView: View {
                 isLoading: layout == nil,
                 status: tracking.status,
                 selectedBlockID: $navigation.selectedBlockID,
-                focusedCategoryID: focusedCategoryID
+                focusedCategoryID: focusedCategoryID,
+                devices: devices
             )
             .frame(maxWidth: .infinity)
 
@@ -141,6 +149,9 @@ struct CalendarHomeView: View {
                     .foregroundStyle(Dash.textSecondary)
             }
             Spacer()
+            if hasPhoneActivity {
+                DevicePicker(devices: deviceBinding)
+            }
             ScopePicker(scope: scopeBinding)
             DayNavigator(date: $navigation.date, scope: navigation.calendarScope)
         }
@@ -155,6 +166,21 @@ struct CalendarHomeView: View {
                 navigation.selectedBlockID = nil
                 loadError = nil
                 navigation.calendarScope = scope
+            }
+        )
+    }
+
+    private var deviceBinding: Binding<ActivityDeviceFilter> {
+        Binding(
+            get: { navigation.deviceFilter },
+            set: { devices in
+                guard devices != navigation.deviceFilter else { return }
+                // Blocks and visits differ between devices, so nothing selected carries over.
+                navigation.usageDetail = nil
+                navigation.selectedBlockID = nil
+                navigation.weekItemID = nil
+                loadError = nil
+                navigation.deviceFilter = devices
             }
         )
     }
@@ -191,7 +217,7 @@ struct CalendarHomeView: View {
         }
         carriedCategoryID = nil
         do {
-            let day = try await tracking.day(for: date)
+            let day = try await tracking.day(for: date, devices: devices)
             guard !Task.isCancelled else { return }
             let next = DayLayout(day: day)
             layout = next
@@ -216,7 +242,7 @@ struct CalendarHomeView: View {
             week = nil
         }
         do {
-            let next = try await tracking.week(containing: navigation.date)
+            let next = try await tracking.week(containing: navigation.date, devices: devices)
             guard !Task.isCancelled else { return }
             week = next
             loadError = nil
@@ -372,6 +398,35 @@ struct CalendarHomeView: View {
         navigation.date = day
         navigation.usageDetail = usageDetail
         navigation.calendarScope = .day
+    }
+}
+
+/// All devices, the Mac, or the iPhone, as a compact native segmented control.
+private struct DevicePicker: View {
+    @Binding var devices: ActivityDeviceFilter
+
+    var body: some View {
+        Picker("Devices", selection: $devices) {
+            ForEach(ActivityDeviceFilter.allCases) { option in
+                Text(option.title).tag(option)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .controlSize(.small)
+        .fixedSize()
+        .help("Count every device, only this Mac, or only your iPhone. Time on both at once counts once, as iPhone time.")
+        .accessibilityLabel("Devices")
+    }
+}
+
+extension ActivityDeviceFilter {
+    var title: String {
+        switch self {
+        case .all: "All"
+        case .mac: "Mac"
+        case .phone: "iPhone"
+        }
     }
 }
 
@@ -606,6 +661,13 @@ private struct SessionRow: View {
                     Text(session.appName)
                         .font(DashFont.bodyStrong)
                         .lineLimit(1)
+                    if session.device == .phone {
+                        Image(systemName: "iphone")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Dash.textTertiary)
+                            .help("On iPhone")
+                            .accessibilityLabel("on iPhone")
+                    }
                     Spacer(minLength: 6)
                     Text(DashFormat.duration(session.endedAt.timeIntervalSince(session.startedAt)))
                         .font(DashFont.caption.monospacedDigit())
