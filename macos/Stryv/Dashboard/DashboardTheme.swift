@@ -28,18 +28,23 @@ enum Dash {
 
 /// An on/off switch drawn in SwiftUI, in the dashboard's colors. The system switch makes the
 /// window set up GPU drawing, which briefly takes over 100 MB each time the window opens.
-/// Its label shows to the left unless `showsLabel` is false; the label still names it to VoiceOver.
+/// Use it for every switch in Stryv. Its label shows to the left unless `showsLabel` is false;
+/// the label still names it to VoiceOver.
 struct DashSwitchStyle: ToggleStyle {
     var showsLabel = true
+    var tint = Dash.accent
+    var track = Color.white.opacity(0.16)
 
     func makeBody(configuration: Configuration) -> some View {
-        DashSwitch(configuration: configuration, showsLabel: showsLabel)
+        DashSwitch(configuration: configuration, showsLabel: showsLabel, tint: tint, track: track)
     }
 }
 
 private struct DashSwitch: View {
     let configuration: ToggleStyleConfiguration
     let showsLabel: Bool
+    let tint: Color
+    let track: Color
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
@@ -49,7 +54,7 @@ private struct DashSwitch: View {
                 withAnimation(.easeOut(duration: 0.15)) { configuration.isOn.toggle() }
             } label: {
                 Capsule()
-                    .fill(configuration.isOn ? Dash.accent : Color.white.opacity(0.16))
+                    .fill(configuration.isOn ? tint : track)
                     .frame(width: 26, height: 15)
                     .overlay(alignment: configuration.isOn ? .trailing : .leading) {
                         Circle()

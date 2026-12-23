@@ -171,14 +171,14 @@ struct RulesSettingsView: View {
 
     // MARK: List
 
-    /// The rules as one card, built row by row so the page's lazy stack only makes the rows in
-    /// view. A long list would otherwise make every row, with its switch and menu, up front.
+    /// The rules as one card. `RuleRows` builds only the rows near the visible ones.
     @ViewBuilder
     private var rulesList: some View {
         let rules = tracking.rules
         let canReorderByDrag = !isSearching
         // Each rule keeps its global position, so a filtered row's number is its real priority.
         let shown = Array(rules.enumerated()).filter { !isSearching || matches($0.element) }
+            .map { RuleRowEntry(position: $0.offset + 1, rule: $0.element) }
         let hasFooter = isSearching && !shown.isEmpty
 
         VStack(spacing: 0) {
@@ -204,13 +204,12 @@ struct RulesSettingsView: View {
                 .background(RuleCardSegment(isTop: false, isBottom: true))
         }
 
-        ForEach(Array(shown.enumerated()), id: \.element.element.id) { row, entry in
-            let (index, rule) = entry
+        RuleRows(rules: shown) { row, position, rule in
             VStack(spacing: 0) {
                 if row > 0 { DashHairline().padding(.leading, 14) }
                 RuleRow(
                     rule: rule,
-                    position: index + 1,
+                    position: position,
                     count: rules.count,
                     category: category(for: rule),
                     isDropTarget: canReorderByDrag && dropTargetID == rule.id,
@@ -271,6 +270,56 @@ struct RulesSettingsView: View {
     }
 }
 
+private struct RuleRowEntry {
+    /// The rule's place in the full order, from 1.
+    let position: Int
+    let rule: ActivityRule
+}
+
+/// The rule rows near the visible part of the page, with empty space for the rest. A lazy stack
+/// keeps every row it has shown, each with a menu and a switch, which takes over 100 MB by the
+/// end of a long list.
+private struct RuleRows<Row: View>: View {
+    let rules: [RuleRowEntry]
+    @ViewBuilder let row: (_ row: Int, _ position: Int, _ rule: ActivityRule) -> Row
+
+    /// The rows being built, moved in steps so scrolling rarely changes them.
+    @State private var built = 0..<24
+    /// VoiceOver reaches every rule without scrolling to it.
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    private static var step: Int { 8 }
+
+    var body: some View {
+        let rows = voiceOver ? rules.indices : built.clamped(to: rules.indices)
+        VStack(spacing: 0) {
+            Color.clear.frame(height: max(0, CGFloat(rows.lowerBound) * RuleRow.height - 1))
+            ForEach(Array(zip(rows, rules[rows])), id: \.1.rule.id) { index, entry in
+                row(index, entry.position, entry.rule)
+                    .frame(height: index == 0 ? RuleRow.height - 1 : RuleRow.height)
+            }
+            Color.clear.frame(height: CGFloat(rules.count - rows.upperBound) * RuleRow.height)
+        }
+        .background {
+            GeometryReader { geometry in
+                let rows = Self.rows(around: geometry.bounds(of: .scrollView))
+                Color.clear.onChange(of: rows, initial: true) { _, rows in
+                    if let rows { built = rows }
+                }
+            }
+        }
+    }
+
+    /// The visible rows and at least one step on either side of them.
+    private static func rows(around visible: CGRect?) -> Range<Int>? {
+        guard let visible, visible.height > 0 else { return nil }
+        let step = CGFloat(step) * RuleRow.height
+        let first = max(0, Int((visible.minY / step).rounded(.down)) - 1)
+        let last = max(first, Int((visible.maxY / step).rounded(.up)) + 1)
+        return (first * Self.step)..<(last * Self.step)
+    }
+}
+
 /// One row's share of the rules card: its fill and its part of the border. The card's top row
 /// has the top corners and its last row the bottom ones; rows between show only the sides.
 private struct RuleCardSegment: View {
@@ -319,6 +368,7 @@ private struct RuleReorderDrag: ViewModifier {
                 } isTargeted: { targeted in
                     if targeted { dropTargetID = rule.id } else if dropTargetID == rule.id { dropTargetID = nil }
                 }
+                .onDisappear { if dropTargetID == rule.id { dropTargetID = nil } }
         } else {
             content
         }
@@ -407,6 +457,9 @@ private struct RuleSearchField: View {
 }
 
 private struct RuleRow: View {
+    /// Every row's height, with the line above it. The first row has no line, and is a point less.
+    static let height: CGFloat = 56
+
     let rule: ActivityRule
     let position: Int
     let count: Int

@@ -95,9 +95,7 @@ struct MenuContentView: View {
                         .font(TypeScale.meta)
                         .foregroundStyle(.secondary)
                 }
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .tint(Theme.ember)
+                .toggleStyle(DashSwitchStyle(tint: Theme.ember, track: Color.primary.opacity(0.18)))
                 Spacer()
                 Button {
                     NSApp.terminate(nil)
