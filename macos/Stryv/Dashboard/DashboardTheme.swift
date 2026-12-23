@@ -349,3 +349,28 @@ struct DashErrorBanner: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+// MARK: - Loading
+
+/// Runs `load` when the view appears, when `key` changes and when activity changes. Only this
+/// modifier follows the changes, so the view itself redraws once, with the new data.
+private struct ReloadModifier<Key: Hashable>: ViewModifier {
+    private struct TaskID: Hashable {
+        let key: Key
+        let revision: Int
+    }
+
+    @ObservedObject var changes: ActivityChanges
+    let key: Key
+    let load: @MainActor () async -> Void
+
+    func body(content: Content) -> some View {
+        content.task(id: TaskID(key: key, revision: changes.revision)) { await load() }
+    }
+}
+
+extension View {
+    func reloads(on changes: ActivityChanges, key: some Hashable, load: @escaping @MainActor () async -> Void) -> some View {
+        modifier(ReloadModifier(changes: changes, key: key, load: load))
+    }
+}

@@ -45,7 +45,7 @@ struct DashboardRootView: View {
             // Runs only while the dashboard is mounted. `throttle(latest:)` emits the current
             // revision at once, then the newest one at most once per interval, so a steady
             // stream of bumps still yields a check every interval instead of starving it.
-            let revisions = tracking.$revision
+            let revisions = tracking.changes.$revision
                 .throttle(for: Self.reviewCheckInterval, scheduler: DispatchQueue.main, latest: true)
                 .values
             for await revision in revisions {
@@ -253,58 +253,77 @@ struct ActiveIntentSummary: View {
     let stop: () -> Void
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let total = max(1, intent.endsAt.timeIntervalSince(intent.startedAt))
-            let remaining = max(0, intent.endsAt.timeIntervalSince(context.date))
-            let progress = min(1, max(0, 1 - remaining / total))
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(category?.color ?? Dash.accent)
-                        .frame(width: 7, height: 7)
-                        .shadow(color: (category?.color ?? Dash.accent).opacity(0.8), radius: 4)
-                    Text(intent.name)
-                        .font(DashFont.bodyStrong)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Text(Format.countdown(remaining))
-                        .font(DashFont.mono)
-                        .foregroundStyle(Dash.textSecondary)
-                }
-                Text(scopeText)
-                    .font(DashFont.caption)
-                    .foregroundStyle(Dash.textSecondary)
-                    .lineLimit(2)
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.08))
+        let color = category?.color ?? Dash.accent
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(color)
+                    .frame(width: 7, height: 7)
+                    .shadow(color: color.opacity(0.8), radius: 4)
+                Text(intent.name)
+                    .font(DashFont.bodyStrong)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                // Only the time left and its bar change every second. Both sit in a fixed space,
+                // so a new second redraws them without laying out the rest of the window again.
+                Text(Format.countdown(intent.endsAt.timeIntervalSince(intent.startedAt)))
+                    .font(DashFont.mono)
+                    .hidden()
+                    .overlay {
+                        GeometryReader { geometry in
+                            ticking { remaining in
+                                Text(Format.countdown(remaining))
+                                    .font(DashFont.mono)
+                                    .foregroundStyle(Dash.textSecondary)
+                                    .fixedSize()
+                                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .trailing)
+                            }
+                        }
+                    }
+            }
+            Text(scopeText)
+                .font(DashFont.caption)
+                .foregroundStyle(Dash.textSecondary)
+                .lineLimit(2)
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.08))
+                    ticking { remaining in
+                        let progress = min(1, max(0, 1 - remaining / max(1, intent.endsAt.timeIntervalSince(intent.startedAt))))
                         Capsule()
-                            .fill(category?.color ?? Dash.accent)
-                            .frame(width: max(3, geometry.size.width * progress))
+                            .fill(color)
+                            .frame(width: max(3, geometry.size.width * progress), height: geometry.size.height)
                     }
                 }
-                .frame(height: 3)
-                .accessibilityHidden(true)
-                HStack {
-                    Text("Until \(DashFormat.time(intent.endsAt))")
-                        .font(DashFont.caption)
-                        .foregroundStyle(Dash.textTertiary)
-                    Spacer()
-                    Button("End session", action: stop)
-                        .buttonStyle(DashButtonStyle(kind: .secondary, compact: true))
-                }
             }
-            .padding(compact ? 0 : 11)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(compact ? Color.clear : Dash.field)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(compact ? Color.clear : Dash.hairline)
-            )
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Intent session \(intent.name), \(Format.spokenDuration(minutes: Int((remaining / 60).rounded(.up)))) left")
+            .frame(height: 3)
+            .accessibilityHidden(true)
+            HStack {
+                Text("Until \(DashFormat.time(intent.endsAt))")
+                    .font(DashFont.caption)
+                    .foregroundStyle(Dash.textTertiary)
+                Spacer()
+                Button("End session", action: stop)
+                    .buttonStyle(DashButtonStyle(kind: .secondary, compact: true))
+            }
+        }
+        .padding(compact ? 0 : 11)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(compact ? Color.clear : Dash.field)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(compact ? Color.clear : Dash.hairline)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Intent session \(intent.name), until \(DashFormat.time(intent.endsAt))")
+    }
+
+    private func ticking(@ViewBuilder _ content: @escaping (TimeInterval) -> some View) -> some View {
+        // Counted from the same moment, so everything that ticks redraws together.
+        TimelineView(.periodic(from: intent.startedAt, by: 1)) { context in
+            content(max(0, intent.endsAt.timeIntervalSince(context.date)))
         }
     }
 

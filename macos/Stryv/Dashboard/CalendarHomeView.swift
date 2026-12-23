@@ -17,11 +17,10 @@ struct CalendarHomeView: View {
     @State private var ruleDraft: RuleDraft?
     @State private var week: ActivityWeek?
 
-    private struct LoadKey: Equatable {
+    private struct LoadKey: Hashable {
         let date: Date
         let scope: CalendarScope
         let devices: ActivityDeviceFilter
-        let revision: Int
     }
 
     /// The filter only appears once there's iPhone activity to filter. Until then it counts the Mac.
@@ -55,7 +54,7 @@ struct CalendarHomeView: View {
                 report
             }
         }
-        .task(id: LoadKey(date: navigation.date, scope: navigation.calendarScope, devices: devices, revision: tracking.revision)) {
+        .reloads(on: tracking.changes, key: LoadKey(date: navigation.date, scope: navigation.calendarScope, devices: devices)) {
             switch navigation.calendarScope {
             case .day: await load()
             case .week: await loadWeek()
@@ -219,7 +218,8 @@ struct CalendarHomeView: View {
         do {
             let day = try await tracking.day(for: date, devices: devices)
             guard !Task.isCancelled else { return }
-            let next = DayLayout(day: day)
+            let next = await TrackingModel.offMain { DayLayout(day: day) }
+            guard !Task.isCancelled else { return }
             layout = next
             loadedDate = date
             loadError = nil

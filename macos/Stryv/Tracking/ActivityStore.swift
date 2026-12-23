@@ -71,17 +71,27 @@ struct CategoryChangePreview: Sendable {
         records: [ActivityRecord], startingIn interval: DateInterval,
         field: ActivityMatchField, pattern: String, categoryID: String, knownCategories: Set<String>
     ) {
+        self.init(
+            startingIn: interval, field: field, pattern: pattern, categoryID: categoryID, knownCategories: knownCategories
+        ) { add in records.forEach(add) }
+    }
+
+    /// Checks each visit as `forEach` reads it, so a long history isn't held in memory.
+    init(
+        startingIn interval: DateInterval, field: ActivityMatchField, pattern: String, categoryID: String,
+        knownCategories: Set<String>, forEach: ((ActivityRecord) -> Void) throws -> Void
+    ) rethrows {
         self.categoryID = categoryID
         var changes: [ActivityCategoryChange] = []
         var seconds: TimeInterval = 0
-        for record in records {
+        try forEach { record in
             let displayedCategory = knownCategories.contains(record.categoryID)
                 ? record.categoryID : ActivityDefaults.uncategorizedID
             guard !record.identity.isBreak, displayedCategory != categoryID,
                   record.startedAt >= interval.start, record.startedAt < interval.end,
                   record.endedAt > record.startedAt,
                   field.matches(pattern, activity: record.identity)
-            else { continue }
+            else { return }
             changes.append(ActivityCategoryChange(id: record.id, previousCategoryID: record.categoryID))
             seconds += record.endedAt.timeIntervalSince(record.startedAt)
         }
@@ -95,6 +105,12 @@ final class ActivityStore: @unchecked Sendable {
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private let queue = DispatchQueue(label: "com.stryv.activity-store", qos: .utility)
     private let connection: OpaquePointer
+    /// Statements that run over and over, kept ready. Only used on `queue`.
+    private var prepared: [String: OpaquePointer] = [:]
+    /// The longest saved visit, once a range has been read. See `select(in:)`.
+    private var longestVisit: TimeInterval?
+    /// Every category a saved visit has, once asked for. It can also hold ones no longer used.
+    private var savedCategories: Set<String>?
 
     init(url: URL) throws {
         try FileManager.default.createDirectory(
@@ -110,7 +126,10 @@ final class ActivityStore: @unchecked Sendable {
         connection = handle
     }
 
-    deinit { sqlite3_close(connection) }
+    deinit {
+        prepared.values.forEach { sqlite3_finalize($0) }
+        sqlite3_close(connection)
+    }
 
     func load() throws -> ActivityPreferences {
         try queue.sync {
@@ -144,6 +163,15 @@ final class ActivityStore: @unchecked Sendable {
             let preferences = version < 2
                 ? try migrateBrowsingCategory() : try loadStoredPreferences() ?? ActivityPreferences()
             if version < 3 { try migrateDevices() }
+            // A visit is saved every few seconds. With a write-ahead log each one writes a few
+            // pages instead of rewriting a journal file, and is as safe: every save is still
+            // synced to disk before the next.
+            try execute("PRAGMA journal_mode = WAL")
+            // The review page and its dot only look at these few visits.
+            try execute("""
+                CREATE INDEX IF NOT EXISTS activity_sessions_uncategorized ON activity_sessions(category_id)
+                    WHERE category_id = 'uncategorized' AND is_break = 0
+                """)
             return preferences
         }
     }
@@ -250,31 +278,28 @@ final class ActivityStore: @unchecked Sendable {
 
     func flush() { queue.sync {} }
 
-    func records(in interval: DateInterval) async throws -> [ActivityRecord] {
+    /// Reads for something on screen, ahead of the background priority saves run at.
+    private func read<Value: Sendable>(_ body: @escaping @Sendable () throws -> Value) async throws -> Value {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                continuation.resume(with: Result { try self.select(in: interval) })
+            queue.async(qos: .userInitiated, flags: .enforceQoS) {
+                continuation.resume(with: Result(catching: body))
             }
         }
+    }
+
+    func records(in interval: DateInterval) async throws -> [ActivityRecord] {
+        try await read { try self.select(in: interval) }
     }
 
     func reviewRecords(knownCategories: Set<String>) async throws -> [ActivityRecord] {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                continuation.resume(with: Result { try self.selectReviewRecords(knownCategories: knownCategories) })
-            }
-        }
+        try await read { try self.selectReviewRecords(knownCategories: knownCategories) }
     }
 
     func hasUncategorizedActivity(knownCategories: Set<String>) async throws -> Bool {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                continuation.resume(with: Result {
-                    try self.reviewQuery(columns: "1", limit: "LIMIT 1", knownCategories: knownCategories) { query in
-                        try self.step(query) == SQLITE_ROW
-                    }
-                })
-            }
+        try await read {
+            try self.reviewQuery(columns: "1", limit: "LIMIT 1", knownCategories: knownCategories) { query in
+                try self.step(query) == SQLITE_ROW
+            } ?? false
         }
     }
 
@@ -282,24 +307,43 @@ final class ActivityStore: @unchecked Sendable {
         try reviewQuery(
             columns: "id, started_at, ended_at, app_name, bundle_identifier, NULL, domain, is_break, category_id, device_id",
             knownCategories: knownCategories, read: readRecords
-        )
+        ) ?? []
     }
 
+    /// Reads visits that are uncategorized or whose category was deleted. Returns nil, without
+    /// looking through the history, when no saved visit has such a category.
     private func reviewQuery<T>(
         columns: String, limit: String = "", knownCategories: Set<String>, read: (OpaquePointer) throws -> T
-    ) throws -> T {
-        let classified = knownCategories.subtracting([ActivityDefaults.uncategorizedID]).sorted()
-        let placeholders = Array(repeating: "?", count: classified.count).joined(separator: ", ")
+    ) throws -> T? {
+        let saved = try savedCategories ?? selectSavedCategories()
+        savedCategories = saved
+        let deleted = saved.subtracting(knownCategories).subtracting([ActivityDefaults.uncategorizedID]).sorted()
+        guard !deleted.isEmpty || saved.contains(ActivityDefaults.uncategorizedID) else { return nil }
+        // Written out so SQLite can use the index on uncategorized visits.
+        var condition = "category_id = 'uncategorized'"
+        if !deleted.isEmpty {
+            condition = "(\(condition) OR category_id IN (\(Array(repeating: "?", count: deleted.count).joined(separator: ", "))))"
+        }
         return try statement("""
             SELECT \(columns)
             FROM activity_sessions
-            WHERE is_break = 0 AND ended_at > started_at AND category_id NOT IN (\(placeholders))
+            WHERE is_break = 0 AND ended_at > started_at AND \(condition)
             \(limit)
             """) { query in
-            for (index, category) in classified.enumerated() {
+            for (index, category) in deleted.enumerated() {
                 try bind(category, to: query, at: Int32(index + 1))
             }
             return try read(query)
+        }
+    }
+
+    private func selectSavedCategories() throws -> Set<String> {
+        try statement("SELECT DISTINCT category_id FROM activity_sessions") { query in
+            var categories: Set<String> = []
+            while try step(query) == SQLITE_ROW {
+                if let category = string(query, 0) { categories.insert(category) }
+            }
+            return categories
         }
     }
 
@@ -328,15 +372,10 @@ final class ActivityStore: @unchecked Sendable {
         startingIn interval: DateInterval, field: ActivityMatchField, pattern: String,
         categoryID: String, knownCategories: Set<String>
     ) async throws -> CategoryChangePreview {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                continuation.resume(with: Result {
-                    try CategoryChangePreview(
-                        records: self.select(in: interval), startingIn: interval,
-                        field: field, pattern: pattern, categoryID: categoryID, knownCategories: knownCategories
-                    )
-                })
-            }
+        try await read {
+            try CategoryChangePreview(
+                startingIn: interval, field: field, pattern: pattern, categoryID: categoryID, knownCategories: knownCategories
+            ) { check in try self.select(in: interval, forEach: check) }
         }
     }
 
@@ -364,6 +403,7 @@ final class ActivityStore: @unchecked Sendable {
 
     private func writeCategories(_ changes: [ActivityCategoryChange], to categoryID: String) throws {
         guard !changes.isEmpty else { return }
+        savedCategories?.insert(categoryID)
         try statement("""
             UPDATE activity_sessions SET category_id = ?1
             WHERE id = ?2 AND is_break = 0 AND (?3 IS NULL OR category_id = ?3)
@@ -382,11 +422,12 @@ final class ActivityStore: @unchecked Sendable {
     }
 
     private func insert(_ record: ActivityRecord) throws {
+        noteSaving(record)
         try statement("""
             INSERT INTO activity_sessions
                 (id, started_at, ended_at, app_name, bundle_identifier, window_title, domain, is_break, category_id)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """) { query in
+            """, keep: true) { query in
             try bind(record.id, to: query, at: 1)
             guard sqlite3_bind_double(query, 2, record.startedAt.timeIntervalSinceReferenceDate) == SQLITE_OK,
                   sqlite3_bind_double(query, 3, record.endedAt.timeIntervalSinceReferenceDate) == SQLITE_OK,
@@ -397,6 +438,14 @@ final class ActivityStore: @unchecked Sendable {
             try bind(record.identity.domain, to: query, at: 7)
             try bind(record.categoryID, to: query, at: 9)
             _ = try step(query)
+        }
+    }
+
+    /// Keeps what's remembered about the saved visits true for one more.
+    private func noteSaving(_ record: ActivityRecord) {
+        savedCategories?.insert(record.categoryID)
+        if let longest = longestVisit {
+            longestVisit = max(longest, record.endedAt.timeIntervalSince(record.startedAt))
         }
     }
 
@@ -423,36 +472,56 @@ final class ActivityStore: @unchecked Sendable {
     }
 
     private func select(in interval: DateInterval) throws -> [ActivityRecord] {
+        var records: [ActivityRecord] = []
+        try select(in: interval) { records.append($0) }
+        return records
+    }
+
+    private func select(in interval: DateInterval, forEach body: (ActivityRecord) -> Void) throws {
+        // Visits are indexed by when they ended. One that overlaps the interval ended no later
+        // than the interval's end plus the longest visit, so nothing after that is read.
+        let longest = try longestVisit ?? statement("SELECT max(ended_at - started_at) FROM activity_sessions") { query in
+            try step(query) == SQLITE_ROW ? sqlite3_column_double(query, 0) : 0
+        }
+        longestVisit = longest
         try statement("""
             SELECT id, started_at, ended_at, app_name, bundle_identifier, window_title, domain, is_break, category_id, device_id
-            FROM activity_sessions WHERE ended_at > ? AND started_at < ? ORDER BY started_at
-            """) { query in
+            FROM activity_sessions WHERE ended_at > ?1 AND ended_at < ?3 AND started_at < ?2 ORDER BY started_at
+            """, keep: true) { query in
+            let end = interval.end.timeIntervalSinceReferenceDate
             guard sqlite3_bind_double(query, 1, interval.start.timeIntervalSinceReferenceDate) == SQLITE_OK,
-                  sqlite3_bind_double(query, 2, interval.end.timeIntervalSinceReferenceDate) == SQLITE_OK
+                  sqlite3_bind_double(query, 2, end) == SQLITE_OK,
+                  sqlite3_bind_double(query, 3, end + longest + 1) == SQLITE_OK
             else { throw databaseError }
-            return try readRecords(query)
+            try readRecords(query, forEach: body)
         }
     }
 
     private func readRecords(_ query: OpaquePointer) throws -> [ActivityRecord] {
         var records: [ActivityRecord] = []
+        try readRecords(query) { records.append($0) }
+        return records
+    }
+
+    private func readRecords(_ query: OpaquePointer, forEach body: (ActivityRecord) -> Void) throws {
+        // The same few apps, sites and categories fill these columns, so their text is shared.
+        var texts = SharedTexts()
         while try step(query) == SQLITE_ROW {
-            guard let id = string(query, 0), let name = string(query, 3),
-                  let bundleID = string(query, 4), let categoryID = string(query, 8)
+            guard let id = string(query, 0), let name = texts.string(query, 3),
+                  let bundleID = texts.string(query, 4), let categoryID = texts.string(query, 8)
             else { throw StoreError.invalidSession }
-            records.append(ActivityRecord(
+            body(ActivityRecord(
                 id: id,
                 startedAt: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(query, 1)),
                 endedAt: Date(timeIntervalSinceReferenceDate: sqlite3_column_double(query, 2)),
                 identity: ActivityIdentity(
                     appName: name, bundleIdentifier: bundleID,
-                    windowTitle: string(query, 5), domain: string(query, 6), isBreak: sqlite3_column_int(query, 7) == 1
+                    windowTitle: texts.string(query, 5), domain: texts.string(query, 6), isBreak: sqlite3_column_int(query, 7) == 1
                 ),
                 categoryID: categoryID,
-                deviceID: string(query, 9)
+                deviceID: texts.string(query, 9)
             ))
         }
-        return records
     }
 
     // MARK: iPhone and iPad
@@ -486,6 +555,7 @@ final class ActivityStore: @unchecked Sendable {
                     ON CONFLICT(id) DO UPDATE SET ended_at = excluded.ended_at, app_name = excluded.app_name
                     """) { query in
                     for record in records {
+                        noteSaving(record)
                         try bind(record.id, to: query, at: 1)
                         guard sqlite3_bind_double(query, 2, record.startedAt.timeIntervalSinceReferenceDate) == SQLITE_OK,
                               sqlite3_bind_double(query, 3, record.endedAt.timeIntervalSinceReferenceDate) == SQLITE_OK
@@ -599,10 +669,20 @@ final class ActivityStore: @unchecked Sendable {
         guard sqlite3_exec(connection, sql, nil, nil, nil) == SQLITE_OK else { throw databaseError }
     }
 
-    private func statement<Value>(_ sql: String, _ body: (OpaquePointer) throws -> Value) throws -> Value {
+    /// Runs one statement. With `keep`, it stays prepared for the next time.
+    private func statement<Value>(_ sql: String, keep: Bool = false, _ body: (OpaquePointer) throws -> Value) throws -> Value {
+        if let query = prepared[sql] {
+            defer { sqlite3_reset(query); sqlite3_clear_bindings(query) }
+            return try body(query)
+        }
         var query: OpaquePointer?
-        guard sqlite3_prepare_v2(connection, sql, -1, &query, nil) == SQLITE_OK, let query else { throw databaseError }
-        defer { sqlite3_finalize(query) }
+        guard sqlite3_prepare_v3(
+            connection, sql, -1, keep ? UInt32(SQLITE_PREPARE_PERSISTENT) : 0, &query, nil
+        ) == SQLITE_OK, let query else { throw databaseError }
+        if keep { prepared[sql] = query }
+        defer {
+            if keep { sqlite3_reset(query); sqlite3_clear_bindings(query) } else { sqlite3_finalize(query) }
+        }
         return try body(query)
     }
 
@@ -629,6 +709,30 @@ final class ActivityStore: @unchecked Sendable {
 
     private var databaseError: StoreError {
         StoreError.sqlite(String(cString: sqlite3_errmsg(connection)))
+    }
+}
+
+/// Reuses one string for each repeated value while reading rows, by comparing the bytes with
+/// the last value that landed in the same slot.
+private struct SharedTexts {
+    private var slots = [String?](repeating: nil, count: 512)
+
+    mutating func string(_ query: OpaquePointer, _ index: Int32) -> String? {
+        guard let value = sqlite3_column_text(query, index) else { return nil }
+        let bytes = UnsafeBufferPointer(start: value, count: Int(sqlite3_column_bytes(query, index)))
+        // The length and a few bytes from each end tell nearly all of them apart.
+        var hash = UInt64(bytes.count)
+        for offset in 0..<min(4, bytes.count) {
+            hash = (hash &* 31 &+ UInt64(bytes[offset])) &* 31 &+ UInt64(bytes[bytes.count - 1 - offset])
+        }
+        let slot = Int(truncatingIfNeeded: hash % UInt64(slots.count))
+        if let known = slots[slot], known.utf8.count == bytes.count,
+           known.utf8.withContiguousStorageIfAvailable({ memcmp($0.baseAddress!, value, bytes.count) == 0 || bytes.isEmpty }) == true {
+            return known
+        }
+        let text = String(decoding: bytes, as: UTF8.self)
+        slots[slot] = text
+        return text
     }
 }
 

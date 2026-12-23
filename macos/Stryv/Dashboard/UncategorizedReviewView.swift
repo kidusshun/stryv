@@ -7,11 +7,6 @@ import StryvCore
 struct UncategorizedReviewView: View {
     @EnvironmentObject private var tracking: TrackingModel
 
-    private struct LoadKey: Equatable {
-        let revision: Int
-        let retry: Int
-    }
-
     private struct Notice: Identifiable, Equatable {
         let id = UUID()
         let text: String
@@ -74,7 +69,7 @@ struct UncategorizedReviewView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .scrollIndicators(.automatic)
-        .task(id: LoadKey(revision: tracking.revision, retry: retry)) {
+        .reloads(on: tracking.changes, key: retry) {
             await load()
         }
         .task(id: notice?.id) {

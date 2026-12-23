@@ -44,8 +44,9 @@ menu bar, shows reports in a separate dashboard, blocks websites and plays focus
 
 Activity tracking runs in the menu bar app and uses workspace and Accessibility events.
 The local SQLite database lives at `~/Library/Application Support/Stryv/Tracking/activity.sqlite3`.
+While Stryv runs, the newest visits can sit in the `-wal` file next to it, so copy the two together.
 Stryv stores app and window names and website domains. The dashboard is created and queries
-that data when opened. Tracking silently waits if Accessibility is unavailable.
+that data when opened, and doesn't refresh while it's closed or covered. Tracking silently waits if Accessibility is unavailable.
 
 After five minutes without input, Stryv records a break that starts at the last input. Locking the
 screen starts one right away. Video or a call that keeps the display awake in the front app counts as
@@ -131,7 +132,8 @@ What it doesn't stop: an admin can unload the daemon and edit `/etc/hosts` by ha
 | `StryvBlockd/` | Root daemon: XPC listener and event sources |
 | `Stryv/` | The app: dashboard, activity tracker, menu bar popover, daemon client and installer, browser overlay, focus music |
 | `StryvCoreTests/` | Swift Testing tests for the engine (temporary files and fake clocks, no root) |
-| `Scripts/` | Build, test, development daemon, uninstall |
+| `Benchmarks/` | Speed and resource scenarios that run the app's own code |
+| `Scripts/` | Build, test, benchmark, development daemon, uninstall |
 
 ## Build and run
 
@@ -142,7 +144,10 @@ signed by that team.
 ```sh
 macos/Scripts/build.sh --install   # build Release, copy to /Applications, launch
 macos/Scripts/test.sh              # unit tests
+macos/Scripts/benchmark.py         # speed, CPU, memory and disk use on a copy of your database
 ```
+
+Pass `--base <another checkout>/macos` to `benchmark.py` to compare two versions side by side.
 
 The first time, open the menu bar icon and click **Install…** (admin password). For the
 blocked-site screen, click **Allow** and turn on Stryv under System Settings → Privacy &

@@ -28,33 +28,24 @@ public struct ActivityTimelineBlock: Identifiable, Sendable {
     }
 
     /// Apps in this block by time spent (clipped to the block's day), longest first.
-    public var apps: [(name: String, seconds: TimeInterval)] {
-        var totals: [String: TimeInterval] = [:]
-        for session in sessions {
-            totals[session.appName, default: 0] += clippedSeconds[session.id] ?? 0
-        }
-        return totals.sorted { left, right in
-            left.value == right.value ? left.key < right.key : left.value > right.value
-        }.map { ($0.key, $0.value) }
-    }
-
-    private let clippedSeconds: [String: TimeInterval]
+    public let apps: [(name: String, seconds: TimeInterval)]
 
     init(sessions: [ActivitySession], start: Date, end: Date, dayStart: Date, dayEnd: Date) {
         id = sessions[0].id
         self.start = start
         self.end = end
         self.sessions = sessions
-        var clipped: [String: TimeInterval] = [:]
-        var byCategory: [String: ActivityCategoryTotal] = [:]
+        var totals = CategoryTotals()
+        var byApp: [String: TimeInterval] = [:]
         for session in sessions {
-            let seconds = max(0, min(session.endedAt, dayEnd).timeIntervalSince(max(session.startedAt, dayStart)))
-            clipped[session.id, default: 0] += seconds
-            let previous = byCategory[session.category.id]?.seconds ?? 0
-            byCategory[session.category.id] = ActivityCategoryTotal(category: session.category, seconds: previous + seconds)
+            let seconds = session.seconds(from: dayStart, to: dayEnd)
+            totals.add(seconds, to: session.category)
+            byApp[session.appName, default: 0] += seconds
         }
-        clippedSeconds = clipped
-        composition = ActivityCategoryTotal.sorted(Array(byCategory.values))
+        apps = byApp.sorted { left, right in
+            left.value == right.value ? left.key < right.key : left.value > right.value
+        }.map { ($0.key, $0.value) }
+        composition = totals.ranked
         trackedSeconds = composition.reduce(0) { $0 + $1.seconds }
     }
 }
@@ -107,7 +98,11 @@ public enum ActivityTimeline {
         // whole stretch can be collected before building its block.
         var stretches: [(group: Range<Int>, categoryID: String)] = []
         for group in mergeShortBlocks(groups, runs: runs) {
-            let categoryID = block(group).category.id
+            var totals = CategoryTotals()
+            for session in runs[group].lazy.flatMap(\.sessions) {
+                totals.add(session.seconds(from: dayStart, to: dayEnd), to: session.category)
+            }
+            let categoryID = totals.ranked[0].category.id
             if let last = stretches.last, last.categoryID == categoryID,
                gap(from: last.group, to: group, in: runs) <= splitGap {
                 stretches[stretches.count - 1].group = last.group.lowerBound..<group.upperBound
@@ -173,22 +168,21 @@ public enum ActivityTimeline {
     ) -> [Run] {
         let ordered = sessions
             .filter { !$0.isBreak && $0.endedAt > $0.startedAt }
-            .sorted { left, right in
-                left.startedAt == right.startedAt ? left.id < right.id : left.startedAt < right.startedAt
-            }
+            .inStartOrder
         var runs: [Run] = []
         for session in ordered {
             var start = max(session.startedAt, dayStart)
             let end = min(session.endedAt, dayEnd)
             guard end > start else { continue }
             let isOngoing = session.id == ongoingSessionID
-            if let last = runs.last {
-                start = max(start, last.end)
-                let sameCategory = last.categoryID == session.category.id && !last.isOngoing && !isOngoing
-                if end <= start || (sameCategory && start.timeIntervalSince(last.end) <= splitGap) {
-                    runs[runs.count - 1].end = max(last.end, end)
-                    runs[runs.count - 1].sessions.append(session)
-                    runs[runs.count - 1].isOngoing = last.isOngoing || isOngoing
+            if let last = runs.indices.last {
+                // Changed in place: a copy of the run would copy its sessions on every append.
+                start = max(start, runs[last].end)
+                let sameCategory = runs[last].categoryID == session.category.id && !runs[last].isOngoing && !isOngoing
+                if end <= start || (sameCategory && start.timeIntervalSince(runs[last].end) <= splitGap) {
+                    runs[last].end = max(runs[last].end, end)
+                    runs[last].sessions.append(session)
+                    runs[last].isOngoing = runs[last].isOngoing || isOngoing
                     continue
                 }
             }
@@ -215,6 +209,13 @@ public enum ActivityTimeline {
             previousBottom = bottom
         }
         return frames
+    }
+}
+
+private extension ActivitySession {
+    /// Time within `start..<end`.
+    func seconds(from start: Date, to end: Date) -> TimeInterval {
+        max(0, min(endedAt, end).timeIntervalSince(max(startedAt, start)))
     }
 }
 
