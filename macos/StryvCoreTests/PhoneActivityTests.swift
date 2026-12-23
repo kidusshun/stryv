@@ -72,6 +72,34 @@ struct SEGBFileTests {
         #expect(records.map(\.isLive) == [true, false])
     }
 
+    /// Biome fills a file of a fixed size in place, so its size and date can stay the same.
+    @Test func fingerprintNoticesRecordsAddedWithoutAChangeOfSizeOrDate() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let date = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        func fingerprint(_ file: Data) throws -> UInt32? {
+            try file.write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+            return SEGBFile.fingerprint(ofFileAt: url)
+        }
+        func padded(_ payloads: [Data], states: [Int32]? = nil) -> Data {
+            let file = SEGBFixture.version2(payloads, states: states)
+            let trailer = payloads.count * 16
+            return file.dropLast(trailer) + Data(count: 4096 - file.count) + file.suffix(trailer)
+        }
+        let one = [Data("one".utf8)], two = one + [Data("two".utf8)]
+        #expect(padded(one).count == padded(two).count)
+        #expect(SEGBFile.records(in: padded(two)).map(\.data) == two)
+
+        let first = try #require(try fingerprint(padded(one)))
+        #expect(try fingerprint(padded(one)) == first)
+        #expect(try fingerprint(padded(two)) != first)
+        #expect(try fingerprint(padded(one, states: [3])) != first)
+        #expect(try fingerprint(SEGBFixture.version1(one)) != fingerprint(SEGBFixture.version1(two)))
+        #expect(try fingerprint(Data("not a segment file".utf8)) == nil)
+        #expect(SEGBFile.fingerprint(ofFileAt: url.appendingPathExtension("missing")) == nil)
+    }
+
     @Test func ignoresDamagedOrForeignFiles() {
         #expect(SEGBFile.records(in: Data()).isEmpty)
         #expect(SEGBFile.records(in: Data("not a segment file at all, really not".utf8)).isEmpty)

@@ -69,8 +69,9 @@ names each device.
 
 `PhoneSync` checks every 5 minutes while syncing is on, and when the dashboard opens. It
 reads only the files that are new or changed since the last import, and the file before
-them, where an app still open at its end closes in the next. `SEGBFile` and
-`PhoneAppFocus` in `StryvCore` turn the files into closed app sessions. Home Screen time
+them, where an app still open at its end closes in the next. Biome fills files of a fixed
+size in place and doesn't keep their dates current, so Stryv spots new records by a checksum
+of each file's record list. `SEGBFile` and `PhoneAppFocus` in `StryvCore` turn the files into closed app sessions. Home Screen time
 and stretches over 4 hours are left out. Each session is saved in `activity_sessions` with
 the device's id in `device_id`, which is null for Mac visits. Its id comes from the device,
 app and start, so reading a file again updates a session instead of adding a copy. A session

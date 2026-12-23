@@ -39,10 +39,11 @@ public enum PhoneAppFocus {
         "com.apple.SleepLockScreen", "com.apple.CoreAuthUI",
     ]
 
-    /// Bumped whenever the rules above change, so already imported files are read again.
-    public static let version = 2
+    /// Bumped whenever the rules above or the files' signatures change, so already imported
+    /// files are read again.
+    public static let version = 3
 
-    /// One signature for a device's files, from each file's own `name:size:modified`. It starts
+    /// One signature for a device's files, from each file's own `name:size:fingerprint`. It starts
     /// with the parser's version, so a change in what Stryv reads makes every file new again.
     public static func signature(ofFiles files: [String]) -> String {
         (["v\(version)"] + files).joined(separator: "|")

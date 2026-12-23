@@ -64,7 +64,8 @@ struct PhoneScreenTimeSource: Sendable {
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    /// Segment files in creation order. Their names are creation times in microseconds.
+    /// Segment files in creation order. Their names are creation times in microseconds. Each
+    /// signature comes from the file's records, as its size and date can miss new ones.
     func segments(of device: Device) -> [(url: URL, signature: String)] {
         let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
         guard let files = try? FileManager.default.contentsOfDirectory(
@@ -73,8 +74,9 @@ struct PhoneScreenTimeSource: Sendable {
         return files.compactMap { url -> (UInt64, URL, String)? in
             guard let order = UInt64(url.lastPathComponent),
                   let values = try? url.resourceValues(forKeys: keys), values.isRegularFile == true else { return nil }
-            let modified = values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0
-            return (order, url, "\(url.lastPathComponent):\(values.fileSize ?? 0):\(Int(modified))")
+            let contents = SEGBFile.fingerprint(ofFileAt: url).map { String($0, radix: 16) }
+                ?? "\(Int(values.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0))"
+            return (order, url, "\(url.lastPathComponent):\(values.fileSize ?? 0):\(contents)")
         }
         .sorted { $0.0 < $1.0 }
         .map { ($0.1, $0.2) }
