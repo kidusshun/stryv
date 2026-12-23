@@ -60,13 +60,20 @@ public struct ActivityWeek: Sendable {
         usage = ActivityUsageDay(sessions: active)
         activeSeconds = usage.activeTotals.reduce(0) { $0 + $1.seconds }
 
-        days = (0..<7).compactMap { offset in
+        let spans = (0..<7).compactMap { offset -> DateInterval? in
             guard let date = calendar.date(byAdding: .day, value: offset, to: interval.start),
                   let day = calendar.dateInterval(of: .day, for: date),
                   day.start < interval.end else { return nil }
-            let sessions = active.compactMap { Self.clip($0, from: day.start, to: day.end) }
-            return Day(date: day.start, totals: ActivityCategoryTotal.ranked(in: sessions))
+            return day
         }
+        var totals = Array(repeating: CategoryTotals(), count: spans.count)
+        for session in active {
+            for (index, day) in spans.enumerated() where session.startedAt < day.end && session.endedAt > day.start {
+                let time = min(session.endedAt, day.end).timeIntervalSince(max(session.startedAt, day.start))
+                totals[index].add(time, to: session.category)
+            }
+        }
+        days = zip(spans, totals).map { Day(date: $0.start, totals: $1.ranked) }
         let elapsedDays = days.prefix { $0.date <= today }.count
         averageDailySeconds = elapsedDays > 0 ? activeSeconds / Double(elapsedDays) : 0
     }

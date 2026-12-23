@@ -428,7 +428,7 @@ struct CategoryChangeView: View {
         .interactiveDismissDisabled(isSaving)
         .animation(.easeOut(duration: 0.15), value: scope)
         .task(id: previewKey) { await loadPreview(previewKey) }
-        .onChange(of: tracking.revision) { _, _ in
+        .onReceive(tracking.changes.$revision.dropFirst()) { _ in
             // Something was recorded or recategorized meanwhile: count again.
             if scope == .past { previewGeneration &+= 1 }
         }

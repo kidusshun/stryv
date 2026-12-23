@@ -17,7 +17,7 @@ struct TimelinePanel: View {
     private static let phoneLaneShare: CGFloat = 0.38
     private static let laneSpacing: CGFloat = 8
     /// Shortest a block is drawn, so a brief one stays visible and clickable.
-    private static let minimumBlockHeight: CGFloat = 5
+    fileprivate static let minimumBlockHeight: CGFloat = 5
     private static let gutter: CGFloat = 52
 
     @State private var scrolledDay: Date?
@@ -50,26 +50,31 @@ struct TimelinePanel: View {
 
             DashHairline()
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    ZStack(alignment: .topLeading) {
-                        HourGrid(gutter: Self.gutter, hourHeight: Self.hourHeight)
-                        if let layout {
-                            blocks(layout)
+            GeometryReader { viewport in
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        ZStack(alignment: .topLeading) {
+                            HourGrid(gutter: Self.gutter, hourHeight: Self.hourHeight)
+                            if let layout {
+                                BlockLanes(
+                                    layout: layout, opening: opening(layout, height: viewport.size.height),
+                                    selectedBlockID: $selectedBlockID, focusedCategoryID: focusedCategoryID
+                                )
                                 .padding(.leading, Self.gutter + 8)
                                 .padding(.trailing, 14)
-                            if isToday {
-                                NowLine(dayStart: layout.dayStart, gutter: Self.gutter, hourHeight: Self.hourHeight)
+                                if isToday {
+                                    NowLine(dayStart: layout.dayStart, gutter: Self.gutter, hourHeight: Self.hourHeight)
+                                }
                             }
                         }
+                        .frame(height: Self.hourHeight * 24 + 16)
+                        .padding(.top, 8)
                     }
-                    .frame(height: Self.hourHeight * 24 + 16)
-                    .padding(.top, 8)
+                    .scrollIndicators(.automatic)
+                    .overlay { emptyState }
+                    .onChange(of: layout?.dayStart) { _, _ in scrollIfNeeded(proxy) }
+                    .onAppear { scrollIfNeeded(proxy) }
                 }
-                .scrollIndicators(.automatic)
-                .overlay { emptyState }
-                .onChange(of: layout?.dayStart) { _, _ in scrollIfNeeded(proxy) }
-                .onAppear { scrollIfNeeded(proxy) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -82,7 +87,7 @@ struct TimelinePanel: View {
     private var showsLaneTitles: Bool { (layout?.lanes.count ?? 0) > 1 }
 
     /// Where each lane sits across the width: the Mac wide on the left, the phone narrower on the right.
-    private static func laneFrames(count: Int, width: CGFloat) -> [(x: CGFloat, width: CGFloat)] {
+    fileprivate static func laneFrames(count: Int, width: CGFloat) -> [(x: CGFloat, width: CGFloat)] {
         guard count > 1 else { return [(0, width)] }
         let phone = ((width - laneSpacing) * phoneLaneShare).rounded()
         return [(0, width - laneSpacing - phone), (width - phone, phone)]
@@ -101,34 +106,6 @@ struct TimelinePanel: View {
         }
         .frame(height: 14)
         .accessibilityHidden(true)
-    }
-
-    /// Each lane's blocks, placed so they never overlap, even when short ones need their
-    /// minimum height.
-    private func blocks(_ layout: DayLayout) -> some View {
-        GeometryReader { geometry in
-            let laneFrames = Self.laneFrames(count: layout.lanes.count, width: geometry.size.width)
-            ForEach(Array(layout.lanes.enumerated()), id: \.element.id) { laneIndex, lane in
-                let frames = ActivityTimeline.frames(
-                    for: lane.blocks, dayStart: layout.dayStart, pointsPerHour: Double(Self.hourHeight),
-                    minimumHeight: Double(Self.minimumBlockHeight), spacing: 1
-                )
-                ForEach(Array(lane.blocks.enumerated()), id: \.element.id) { index, block in
-                    let frame = frames[index]
-                    TimelineBlockView(
-                        block: block,
-                        height: CGFloat(frame.height),
-                        isSelected: selectedBlockID == block.id,
-                        focusedCategoryID: focusedCategoryID,
-                        device: layout.lanes.count > 1 ? lane.title : nil
-                    ) {
-                        selectedBlockID = selectedBlockID == block.id ? nil : block.id
-                    }
-                    .frame(width: laneFrames[laneIndex].width, height: CGFloat(frame.height))
-                    .offset(x: laneFrames[laneIndex].x, y: CGFloat(frame.top))
-                }
-            }
-        }
     }
 
     @ViewBuilder
@@ -174,20 +151,24 @@ struct TimelinePanel: View {
         }
     }
 
+    /// Today opens with the current hour in the middle; another day at its first activity.
+    private func openingHour(_ layout: DayLayout) -> Int {
+        isToday ? Calendar.current.component(.hour, from: Date()) : layout.firstActiveHour ?? 8
+    }
+
+    /// The part of the day in view once it has scrolled to its opening hour.
+    private func opening(_ layout: DayLayout, height: CGFloat) -> ClosedRange<CGFloat> {
+        let target = CGFloat(openingHour(layout)) * Self.hourHeight - (isToday ? height / 2 : 0)
+        let top = max(0, min(target, Self.hourHeight * 24 - height))
+        return top...(top + height)
+    }
+
     private func scrollIfNeeded(_ proxy: ScrollViewProxy) {
         guard let layout, scrolledDay != layout.dayStart else { return }
         scrolledDay = layout.dayStart
-        // Today opens with the current hour in the middle; another day at its first activity.
         // Scrolled once per day shown, so it costs nothing while the dashboard stays open.
-        let hour: Int
-        let anchor: UnitPoint
-        if isToday {
-            hour = Calendar.current.component(.hour, from: Date())
-            anchor = .center
-        } else {
-            hour = layout.firstActiveHour ?? 8
-            anchor = UnitPoint(x: 0, y: 0.06)
-        }
+        let hour = openingHour(layout)
+        let anchor = isToday ? UnitPoint.center : UnitPoint(x: 0, y: 0.06)
         DispatchQueue.main.async {
             proxy.scrollTo(HourGrid.anchorID(hour), anchor: anchor)
         }
@@ -250,10 +231,95 @@ private struct NowLine: View {
 
 // MARK: - Blocks
 
+/// Each lane's blocks, placed so they never overlap, even when short ones need their minimum
+/// height. Only the blocks near the visible hours are built: a busy day has far more of them
+/// than fit on screen, and each one costs memory and layout time.
+private struct BlockLanes: View {
+    let layout: DayLayout
+    /// The part expected to be in view, until the timeline has scrolled.
+    let opening: ClosedRange<CGFloat>
+    @Binding var selectedBlockID: String?
+    let focusedCategoryID: String?
+
+    /// The part of the day being built, moved in steps so scrolling rarely changes it.
+    @State private var built: ClosedRange<CGFloat>?
+    /// VoiceOver lists the whole day without scrolling through it.
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    private static let step: CGFloat = 240
+
+    var body: some View {
+        GeometryReader { geometry in
+            let laneFrames = TimelinePanel.laneFrames(count: layout.lanes.count, width: geometry.size.width)
+            let range = built ?? (opening.lowerBound - Self.step)...(opening.upperBound + Self.step)
+            ForEach(Array(layout.lanes.enumerated()), id: \.element.id) { laneIndex, lane in
+                ForEach(placed(lane, in: range)) { placed in
+                    TimelineBlockView(
+                        block: placed.block,
+                        width: laneFrames[laneIndex].width,
+                        height: placed.height,
+                        isSelected: selectedBlockID == placed.id,
+                        focusedCategoryID: focusedCategoryID,
+                        device: layout.lanes.count > 1 ? lane.title : nil
+                    ) {
+                        selectedBlockID = selectedBlockID == placed.id ? nil : placed.id
+                    }
+                    .equatable()
+                    .frame(width: laneFrames[laneIndex].width, height: placed.height)
+                    .offset(x: laneFrames[laneIndex].x, y: placed.top)
+                }
+            }
+        }
+        .background {
+            GeometryReader { geometry in
+                let range = Self.range(around: geometry.bounds(of: .scrollView))
+                Color.clear.onChange(of: range) { _, range in
+                    if let range { built = range }
+                }
+            }
+        }
+    }
+
+    private struct Placed: Identifiable {
+        let block: TimelineBlock
+        let top: CGFloat
+        let height: CGFloat
+        var id: String { block.id }
+    }
+
+    private func placed(_ lane: TimelineLane, in range: ClosedRange<CGFloat>) -> [Placed] {
+        let frames = ActivityTimeline.frames(
+            for: lane.blocks, dayStart: layout.dayStart, pointsPerHour: Double(TimelinePanel.hourHeight),
+            minimumHeight: Double(TimelinePanel.minimumBlockHeight), spacing: 1
+        )
+        return zip(lane.blocks, frames).compactMap { block, frame in
+            let top = CGFloat(frame.top), height = CGFloat(frame.height)
+            guard voiceOver || (top <= range.upperBound && top + height >= range.lowerBound) else { return nil }
+            return Placed(block: block, top: top, height: height)
+        }
+    }
+
+    /// The visible part and at least one step on either side of it.
+    private static func range(around visible: CGRect?) -> ClosedRange<CGFloat>? {
+        guard let visible, visible.height > 0 else { return nil }
+        let first = (visible.minY / step).rounded(.down) - 1
+        let last = (visible.maxY / step).rounded(.up) + 1
+        return (first * step)...(last * step)
+    }
+}
+
 /// One block: a single category, or a mixed cluster of brief stretches with a striped edge
 /// showing its makeup. A mixed block is labeled by its longest category, the rest after it.
-private struct TimelineBlockView: View {
+private struct TimelineBlockView: View, Equatable {
+    /// A reload brings the same blocks again, and only the ones that look different redraw.
+    static func == (left: Self, right: Self) -> Bool {
+        left.width == right.width && left.height == right.height && left.isSelected == right.isSelected
+            && left.focusedCategoryID == right.focusedCategoryID && left.device == right.device
+            && left.block.looksSame(as: right.block)
+    }
+
     let block: TimelineBlock
+    let width: CGFloat
     let height: CGFloat
     let isSelected: Bool
     let focusedCategoryID: String?
@@ -390,15 +456,34 @@ private struct TimelineBlockView: View {
                 .lineLimit(1)
                 .layoutPriority(1)
             if block.isMixed {
-                ViewThatFits(in: .horizontal) {
-                    ForEach(Array((0...otherCategories.count).reversed()), id: \.self) { shown in
-                        otherCategoriesText(showing: shown)
-                            .font(.system(size: size - 1.5))
-                            .lineLimit(1)
-                    }
-                }
+                otherCategoriesText(showing: otherCategoriesThatFit(size: size))
+                    .font(.system(size: size - 1.5))
+                    .lineLimit(1)
             }
         }
+    }
+
+    /// How many of the other categories fit beside the block's own and its duration. Measured
+    /// from known text widths: laying out a view for every possible count took longer than the
+    /// rest of the block.
+    private func otherCategoriesThatFit(size: CGFloat) -> Int {
+        // The edge, the label's padding, and the gaps around the names and before the duration.
+        let fixed: CGFloat = 3 + 16 + 5 + 18
+        let available = width - fixed
+            - TextWidths.width(of: block.category.name, size: size, weight: .semibold)
+            - TextWidths.width(of: DashFormat.duration(block.trackedSeconds), size: 11, digits: true)
+        let small = size - 1.5
+        let others = otherCategories
+        var used: CGFloat = 0
+        var fitting = 0
+        for (index, category) in others.enumerated() {
+            if index > 0 { used += TextWidths.width(of: " · ", size: small) }
+            used += TextWidths.width(of: category.name, size: small, weight: category.id == focusedCategoryID ? .medium : .regular)
+            let rest = others.count - index - 1
+            let more = rest > 0 ? TextWidths.width(of: " +\(rest)", size: small) : 0
+            if used + more <= available { fitting = index + 1 }
+        }
+        return fitting
     }
 
     /// Every category after the block's own, longest first.
@@ -471,6 +556,38 @@ private struct TimelineBlockView: View {
         guard block.isMixed else { return "\(block.category.name), \(range), \(tracked). \(appSummary)" }
         let parts = block.composition.map { "\($0.category.name) \(DashFormat.spoken($0.seconds))" }.joined(separator: ", ")
         return "\(spokenName), \(range), \(tracked) tracked. \(parts). \(appSummary)"
+    }
+}
+
+/// Widths of the short texts blocks repeat: category names, durations and separators.
+@MainActor
+private enum TextWidths {
+    private struct Key: Hashable {
+        let text: String
+        let size: CGFloat
+        let weight: CGFloat
+        let digits: Bool
+    }
+
+    private static var known: [Key: CGFloat] = [:]
+
+    static func width(of text: String, size: CGFloat, weight: NSFont.Weight = .regular, digits: Bool = false) -> CGFloat {
+        let key = Key(text: text, size: size, weight: weight.rawValue, digits: digits)
+        if let width = known[key] { return width }
+        let font = digits
+            ? NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight)
+        let width = (text as NSString).size(withAttributes: [.font: font]).width
+        if known.count > 500 { known.removeAll() }
+        known[key] = width
+        return width
+    }
+}
+
+private extension TimelineBlock {
+    func looksSame(as other: TimelineBlock) -> Bool {
+        id == other.id && start == other.start && end == other.end
+            && composition.elementsEqual(other.composition) { $0.category == $1.category && $0.seconds == $1.seconds }
+            && apps.prefix(3).map(\.name) == other.apps.prefix(3).map(\.name)
     }
 }
 

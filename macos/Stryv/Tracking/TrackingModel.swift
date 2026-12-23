@@ -9,7 +9,8 @@ final class TrackingModel: ObservableObject {
     @Published private(set) var categories = ActivityDefaults.categories
     @Published private(set) var rules = ActivityDefaults.rules
     @Published private(set) var activeIntent: ActivityIntent?
-    @Published private(set) var revision = 0
+    /// When the dashboard should read activity again.
+    let changes = ActivityChanges()
 
     /// Called when an intent session reaches its end time, but not when the user ends it.
     var onIntentExpired: ((ActivityIntent) -> Void)?
@@ -90,7 +91,7 @@ final class TrackingModel: ObservableObject {
         phone.classificationContext = { [weak self] in
             (self?.rules ?? [], self?.preferences.browsingCategoryID)
         }
-        phone.onActivityChanged = { [weak self] in self?.revision &+= 1 }
+        phone.onActivityChanged = { [weak self] in self?.changes.edited() }
         phone.onFirstEnable = { [weak self] in self?.addPhoneStarterRules() }
         if let store { phone.attach(store) }
     }
@@ -161,12 +162,17 @@ final class TrackingModel: ObservableObject {
         guard let interval = calendar.dateInterval(of: .day, for: date) else { throw TrackingError.invalidDate }
         let byID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
         let (records, ongoingSessionID) = try await activityRecords(in: interval, asOf: Date())
-        let sessions = devices.sessions(records.compactMap { $0.session(in: interval, categories: byID) })
-        return ActivityDay(
-            date: interval.start, sessions: sessions,
-            ongoingSessionID: sessions.contains { $0.id == ongoingSessionID } ? ongoingSessionID : nil
-        )
+        return await Self.offMain {
+            let sessions = devices.sessions(records.compactMap { $0.session(in: interval, categories: byID) })
+            return ActivityDay(
+                date: interval.start, sessions: sessions,
+                ongoingSessionID: sessions.contains { $0.id == ongoingSessionID } ? ongoingSessionID : nil
+            )
+        }
     }
+
+    /// Works out what the dashboard shows away from the main thread, so the window stays smooth.
+    nonisolated static func offMain<Value: Sendable>(_ work: @Sendable () -> Value) async -> Value { work() }
 
     func week(containing date: Date, devices: ActivityDeviceFilter = .all) async throws -> ActivityWeek {
         let calendar = Calendar.current
@@ -179,10 +185,12 @@ final class TrackingModel: ObservableObject {
         let asOf = reviewMode
             ? calendar.dateInterval(of: .day, for: now)?.end.addingTimeInterval(-1) ?? now
             : now
-        return ActivityWeek(
-            interval: interval, sessions: devices.sessions(records.compactMap { $0.session(in: interval, categories: byID) }),
-            asOf: asOf, calendar: calendar
-        )
+        return await Self.offMain {
+            ActivityWeek(
+                interval: interval, sessions: devices.sessions(records.compactMap { $0.session(in: interval, categories: byID) }),
+                asOf: asOf, calendar: calendar
+            )
+        }
     }
 
     private func activityRecords(
@@ -217,7 +225,7 @@ final class TrackingModel: ObservableObject {
                 [ActivityCategoryChange(id: id, previousCategoryID: nil)], to: categoryID
             )
         }
-        revision &+= 1
+        changes.edited()
     }
 
     func hasUncategorizedActivity() async throws -> Bool {
@@ -288,7 +296,7 @@ final class TrackingModel: ObservableObject {
             openSession?.hasManualCategory = true
         }
         publish(updatedPreferences, at: now)
-        revision &+= 1
+        changes.edited()
         return moved + (movesCurrent ? 1 : 0)
     }
 
@@ -366,7 +374,7 @@ final class TrackingModel: ObservableObject {
             guard let store else { throw TrackingError.unavailable }
             try await store.updateCategories(preview.changes, to: preview.categoryID)
         }
-        revision &+= 1
+        changes.edited()
     }
 
     func saveCategory(id: String? = nil, name: String, colorHex: String) async throws {
@@ -518,9 +526,8 @@ final class TrackingModel: ObservableObject {
             activeIntent = preferences.intent
             scheduleIntentExpiry()
         }
-        let previousRevision = revision
-        transition(to: openSession?.identity, at: date)
-        if categoriesChanged, revision == previousRevision { revision &+= 1 }
+        let movedVisit = transition(to: openSession?.identity, at: date)
+        if categoriesChanged || movedVisit { changes.edited() }
     }
 
     private func scheduleIntentExpiry() {
@@ -593,10 +600,12 @@ final class TrackingModel: ObservableObject {
                 self.refreshPermission()
             }
         }
-        revision &+= 1
+        changes.recorded()
     }
 
-    private func transition(to identity: ActivityIdentity?, at date: Date) {
+    /// Ends the visit underway and starts the next, if there is one. False when nothing changed.
+    @discardableResult
+    private func transition(to identity: ActivityIdentity?, at date: Date) -> Bool {
         let boundary = max(date, openSession?.startedAt ?? date)
         let categoryID = identity.map {
             if let session = openSession, session.identity == $0, session.hasManualCategory {
@@ -607,7 +616,7 @@ final class TrackingModel: ObservableObject {
                 browsingCategoryID: preferences.browsingCategoryID
             )
         }
-        guard openSession?.identity != identity || openSession?.categoryID != categoryID else { return }
+        guard openSession?.identity != identity || openSession?.categoryID != categoryID else { return false }
         if let finished = openSession?.ending(at: boundary), let store, !writeFailed {
             store.append(finished) { [weak self] error in
                 Task { @MainActor in
@@ -623,7 +632,8 @@ final class TrackingModel: ObservableObject {
         } else {
             openSession = nil
         }
-        revision &+= 1
+        changes.recorded()
+        return true
     }
 
     private func watchPermissionChange(_ name: Notification.Name, in center: NotificationCenter) {

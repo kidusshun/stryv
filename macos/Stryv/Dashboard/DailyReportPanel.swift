@@ -242,6 +242,7 @@ struct DailyReportPanel: View {
             let hovered = hoveredKey.flatMap { key in slices.first { $0.key == key } }
             ZStack {
                 DonutSlices(pieces: donutPieces(slices, hovered: hovered), innerRatio: Self.innerRatio)
+                    .equatable()
                 center(report, hovered: hovered)
                 pointerTracker(slices: slices)
             }
@@ -394,6 +395,7 @@ struct DailyReportPanel: View {
                             isDimmed: focusedCategoryID != nil && !isOpen,
                             scope: report.scope
                         ) { toggleCategory(total.category.id) }
+                            .equatable()
                         if isOpen {
                             CategoryItemsList(
                                 total: total,
@@ -442,6 +444,7 @@ struct DailyReportPanel: View {
                         scope: report.scope,
                         isSelected: selectedItemID == item.id
                     ) { open(item.id) }
+                        .equatable()
                 }
             }
             .padding(.horizontal, -8)
@@ -542,7 +545,13 @@ private struct ChartHoverHighlight: ViewModifier {
 
 /// One category's share of the day's screen time. Opens its top apps and sites below it and
 /// highlights it on the timeline.
-private struct ReportCategoryRow: View {
+private struct ReportCategoryRow: View, Equatable {
+    static func == (left: Self, right: Self) -> Bool {
+        left.total.category == right.total.category && left.total.seconds == right.total.seconds
+            && left.share == right.share && left.isChartHovered == right.isChartHovered
+            && left.isOpen == right.isOpen && left.isDimmed == right.isDimmed && left.scope == right.scope
+    }
+
     let total: ActivityCategoryTotal
     let share: Double
     /// Its slice is under the pointer in the donut.
@@ -756,7 +765,15 @@ private struct CategoryItemRow: View {
 }
 
 /// One app or website in the ranked breakdown. Opens its visits.
-private struct ReportUsageRow: View {
+private struct ReportUsageRow: View, Equatable {
+    static func == (left: Self, right: Self) -> Bool {
+        left.item.id == right.item.id && left.item.name == right.item.name && left.item.seconds == right.item.seconds
+            && left.item.category == right.item.category && left.item.device == right.item.device
+            && left.share == right.share && left.maxSeconds == right.maxSeconds && left.keyColor == right.keyColor
+            && left.isOutsideSites == right.isOutsideSites && left.isChartHovered == right.isChartHovered
+            && left.scope == right.scope && left.isSelected == right.isSelected
+    }
+
     let item: ActivityUsage
     let share: Double
     let maxSeconds: TimeInterval
@@ -917,9 +934,13 @@ private struct DonutRing {
 ///
 /// Drawn into a small picture on the CPU. A Swift Charts chart or a `Canvas` here makes SwiftUI
 /// set up GPU drawing for the window, which briefly takes over 100 MB each time it opens.
-private struct DonutSlices: View {
+private struct DonutSlices: View, Equatable {
+    static func == (left: Self, right: Self) -> Bool {
+        left.pieces == right.pieces && left.innerRatio == right.innerRatio
+    }
+
     /// A slice from one clockwise turn from 12 o'clock to another (0...1).
-    struct Piece {
+    struct Piece: Equatable {
         let start: Double
         let end: Double
         let color: Color

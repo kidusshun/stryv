@@ -119,6 +119,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         }
         let window = window ?? makeWindow()
         self.window = window
+        tracking.changes.isVisible = true
         // While the dashboard is open Stryv acts like a normal app: Dock icon, app switcher.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
@@ -161,12 +162,19 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         return window
     }
 
+    /// Covered, minimized or on another Space, the dashboard doesn't follow new activity.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window else { return }
+        tracking.changes.isVisible = window.occlusionState.contains(.visible)
+    }
+
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow, closing === window else { return }
         // Drop the SwiftUI tree now so its tasks are cancelled and nothing keeps rendering.
         closing.contentView = nil
         closing.delegate = nil
         window = nil
+        tracking.changes.isVisible = false
         navigation.isComposingIntent = false
         navigation.usageDetail = nil
         navigation.categoryChange = nil

@@ -7,6 +7,8 @@ public enum DomainRules {
     /// Turns user input ("https://www.YouTube.com/watch?v=1", "*.x.com", "reddit.com:443")
     /// into a bare lowercase domain ("youtube.com"), or nil when it isn't a website.
     public static func normalize(_ input: String) -> String? {
+        // Saved domains are already normalized, and this runs for every visit shown.
+        if isNormalized(input) { return input }
         var host = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let scheme = host.range(of: "://") {
             host = String(host[scheme.upperBound...])
@@ -51,7 +53,17 @@ public enum DomainRules {
     /// The domain in `domains` that covers `host` (same domain or a subdomain of it).
     public static func matchingDomain(for host: String, in domains: [String]) -> String? {
         let host = host.lowercased()
-        return domains.first { host == $0 || host.hasSuffix("." + $0) }
+        return domains.first { covers($0, host) }
+    }
+
+    /// Whether `host` is `domain` or a subdomain of it.
+    private static func covers(_ domain: String, _ host: String) -> Bool {
+        let extra = host.utf8.count - domain.utf8.count
+        guard extra != 0 else { return host == domain }
+        guard extra > 0 else { return false }
+        let start = host.utf8.index(host.utf8.startIndex, offsetBy: extra)
+        return host.utf8[host.utf8.index(before: start)] == UInt8(ascii: ".")
+            && host.utf8[start...].elementsEqual(domain.utf8)
     }
 
     /// Extracts a hostname from text that is *entirely* a URL or a bare host
@@ -74,18 +86,47 @@ public enum DomainRules {
     }
 
     static func isValidHostname(_ host: String) -> Bool {
-        guard !host.isEmpty, host.count <= 253 else { return false }
-        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        guard labels.count >= 2 else { return false }
-        for label in labels {
-            guard (1...63).contains(label.count),
-                  !label.hasPrefix("-"),
-                  !label.hasSuffix("-"),
-                  label.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") })
-            else { return false }
+        hostnameShape(of: host) != nil
+    }
+
+    /// A valid hostname that `normalize` would return unchanged.
+    private static func isNormalized(_ host: String) -> Bool {
+        guard let shape = hostnameShape(of: host), !shape.hasUppercase else { return false }
+        return !(shape.labels > 2 && host.utf8.starts(with: "www.".utf8))
+    }
+
+    /// Two or more labels of 1 to 63 ASCII letters, digits and inner hyphens, 253 characters
+    /// at most. A real top-level domain is never all digits, so IP addresses are rejected.
+    private static func hostnameShape(of host: String) -> (labels: Int, hasUppercase: Bool)? {
+        guard host.utf8.count <= 253 else { return nil }
+        let hyphen = UInt8(ascii: "-")
+        var labels = 1
+        var length = 0
+        var previous: UInt8 = 0
+        var hasUppercase = false
+        var isNumeric = true
+        for byte in host.utf8 {
+            switch byte {
+            case UInt8(ascii: "."):
+                guard length > 0, previous != hyphen else { return nil }
+                labels += 1
+                length = 0
+                isNumeric = true
+                previous = byte
+                continue
+            case UInt8(ascii: "a")...UInt8(ascii: "z"): isNumeric = false
+            case UInt8(ascii: "A")...UInt8(ascii: "Z"): isNumeric = false; hasUppercase = true
+            case UInt8(ascii: "0")...UInt8(ascii: "9"): break
+            case hyphen:
+                guard length > 0 else { return nil }
+                isNumeric = false
+            default: return nil
+            }
+            length += 1
+            guard length <= 63 else { return nil }
+            previous = byte
         }
-        // Reject IP addresses: a real top-level domain is never all digits.
-        guard let tld = labels.last, !tld.allSatisfy(\.isNumber) else { return false }
-        return true
+        guard labels >= 2, length > 0, previous != hyphen, !isNumeric else { return nil }
+        return (labels, hasUppercase)
     }
 }

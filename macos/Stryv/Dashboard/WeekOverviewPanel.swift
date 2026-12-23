@@ -235,7 +235,9 @@ struct WeekOverviewPanel: View {
             )
             Spacer(minLength: 0)
         }
-        .animation(.easeOut(duration: 0.2), value: total)
+        // The figures roll only when the chart is narrowed or widened. Rolling them as a week loads
+        // redraws the page for about a second.
+        .animation(.easeOut(duration: 0.2), value: focus.map(\.title))
     }
 
     private func stat(_ title: String, value: String) -> some View {

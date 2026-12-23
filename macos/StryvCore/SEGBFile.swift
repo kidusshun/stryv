@@ -36,6 +36,24 @@ public enum SEGBFile {
         return []
     }
 
+    /// A number that changes whenever a file gains, loses or rewrites a record, read from its
+    /// header and trailer only. Biome fills a file of a fixed size in place, and can leave its
+    /// modification date days behind, so neither shows that new records arrived. Nil when the
+    /// file can't be read or isn't a SEGB file.
+    public static func fingerprint(ofFileAt url: URL) -> UInt32? {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        guard let header = try? file.read(upToCount: 56), let size = try? file.seekToEnd() else { return nil }
+        let bytes = [UInt8](header)
+        // Version 1 keeps the end of its data in the header, which moves with every record.
+        if bytes.count >= 56, Data(bytes[52..<56]) == magic { return CRC32.checksum(header) }
+        guard bytes.count >= 32, Data(bytes[0..<4]) == magic, let count = bytes.int32(at: 4), count >= 0 else { return nil }
+        let trailerLength = UInt64(count) * 16
+        guard trailerLength <= size - 32, (try? file.seek(toOffset: size - trailerLength)) != nil,
+              let trailer = try? file.readToEnd() ?? Data() else { return CRC32.checksum(Data(bytes[0..<32])) }
+        return CRC32.checksum(Data(bytes[0..<32]) + trailer)
+    }
+
     // MARK: Version 2
 
     private static func version2(_ bytes: [UInt8]) -> [Record] {

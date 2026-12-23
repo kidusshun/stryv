@@ -46,24 +46,22 @@ public enum ActivityMatchField: String, CaseIterable, Codable, Sendable {
     public func matches(_ pattern: String, activity: ActivityIdentity) -> Bool {
         switch self {
         case .appName:
-            activity.appName.localizedCaseInsensitiveContains(pattern)
+            activity.appName.containsIgnoringCase(pattern)
         case .bundleIdentifier:
-            activity.bundleIdentifier.caseInsensitiveCompare(pattern) == .orderedSame
+            activity.bundleIdentifier.equalsIgnoringCase(pattern)
         case .domain:
             activity.domain.map { DomainRules.matchingDomain(for: $0, in: [pattern]) != nil } ?? false
         case .windowTitle:
-            activity.windowTitle?.localizedCaseInsensitiveContains(pattern) ?? false
+            activity.windowTitle?.containsIgnoringCase(pattern) ?? false
         case .exactDomain:
             activity.domain.flatMap(DomainRules.normalize) == pattern
         case .appBundleWithoutWebsite:
             activity.domain.flatMap(DomainRules.normalize) == nil
-                && activity.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .caseInsensitiveCompare(pattern) == .orderedSame
+                && activity.bundleIdentifier.trimmed.equalsIgnoringCase(pattern)
         case .appNameWithoutWebsite:
             activity.domain.flatMap(DomainRules.normalize) == nil
-                && activity.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && activity.appName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    .caseInsensitiveCompare(pattern) == .orderedSame
+                && activity.bundleIdentifier.trimmed.isEmpty
+                && activity.appName.trimmed.equalsIgnoringCase(pattern)
         }
     }
 }
@@ -171,7 +169,9 @@ public enum ActivityClassifier {
     }
 }
 
-public struct ActivitySession: Identifiable, Sendable {
+/// One visit, or a piece of one. Immutable. A class, because the dashboard groups the same
+/// visits by app, website, category and block, and each of those lists only points to them.
+public final class ActivitySession: Identifiable, Sendable {
     /// Unique among the sessions shown together. A visit counted in pieces gives each piece its own.
     public let id: String
     /// The saved visit this session shows, for changes such as moving it to another category.
@@ -225,18 +225,37 @@ public struct ActivityCategoryTotal: Identifiable, Sendable {
     public let seconds: TimeInterval
 
     static func ranked(in sessions: [ActivitySession]) -> [ActivityCategoryTotal] {
-        var totals: [String: ActivityCategoryTotal] = [:]
+        var totals = CategoryTotals()
         for session in sessions {
-            let category = session.category
-            let seconds = session.endedAt.timeIntervalSince(session.startedAt)
-            let previous = totals[category.id]?.seconds ?? 0
-            totals[category.id] = ActivityCategoryTotal(category: category, seconds: previous + seconds)
+            totals.add(session.endedAt.timeIntervalSince(session.startedAt), to: session.category)
         }
-        return totals.values.sorted { left, right in
-            if left.seconds != right.seconds { return left.seconds > right.seconds }
-            if left.category.name != right.category.name { return left.category.name < right.category.name }
-            return left.id < right.id
+        return totals.ranked
+    }
+}
+
+/// Adds up time per category. There are few categories and visits come in runs of the same
+/// one, so a short list is faster than a dictionary.
+struct CategoryTotals {
+    private var categories: [ActivityCategory] = []
+    private var seconds: [TimeInterval] = []
+    private var latest = 0
+
+    mutating func add(_ time: TimeInterval, to category: ActivityCategory) {
+        if latest >= categories.count || categories[latest].id != category.id {
+            if let index = categories.firstIndex(where: { $0.id == category.id }) {
+                latest = index
+            } else {
+                latest = categories.count
+                categories.append(category)
+                seconds.append(0)
+            }
         }
+        seconds[latest] += time
+    }
+
+    /// Longest first, then by name and id so ties are stable.
+    var ranked: [ActivityCategoryTotal] {
+        ActivityCategoryTotal.sorted(zip(categories, seconds).map { ActivityCategoryTotal(category: $0, seconds: $1) })
     }
 }
 

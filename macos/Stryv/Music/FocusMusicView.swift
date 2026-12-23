@@ -129,9 +129,7 @@ struct FocusMusicView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 18)
-                Slider(value: $player.volume, in: 0...100)
-                    .controlSize(.small)
-                    .tint(Theme.ember)
+                VolumeSlider(volume: $player.volume)
                     .frame(minWidth: 150, maxWidth: .infinity)
                     .help("Volume \(Int(player.volume))%")
                 Picker("Mode", selection: $player.showsVideo) {
@@ -439,6 +437,41 @@ private struct ThinProgress: View {
             }
         }
         .frame(height: 2)
+    }
+}
+
+/// The volume, to click or drag. Drawn in SwiftUI: the system slider makes the popover set up
+/// GPU drawing, which briefly takes over 100 MB each time it opens.
+private struct VolumeSlider: View {
+    /// 0...100
+    @Binding var volume: Double
+    private static let thumb: CGFloat = 12
+
+    var body: some View {
+        GeometryReader { geometry in
+            let travel = max(1, geometry.size.width - Self.thumb)
+            let x = travel * min(1, max(0, volume / 100))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Theme.washStrong).frame(height: 4)
+                Capsule().fill(Theme.ember).frame(width: x + Self.thumb / 2, height: 4)
+                Circle().fill(Color.white)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5))
+                    .frame(width: Self.thumb, height: Self.thumb)
+                    .offset(x: x)
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0).onChanged { value in
+                    volume = min(1, max(0, (value.location.x - Self.thumb / 2) / travel)) * 100
+                }
+            )
+        }
+        .frame(height: 16)
+        // Reads and adjusts as the system slider to VoiceOver.
+        .accessibilityRepresentation {
+            Slider(value: $volume, in: 0...100) { Text("Volume") }
+        }
     }
 }
 

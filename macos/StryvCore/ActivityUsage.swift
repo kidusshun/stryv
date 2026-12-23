@@ -11,7 +11,7 @@ public enum ActivityUsageID: Hashable, Sendable {
     }
 
     static func app(named name: String, bundleIdentifier: String) -> Self {
-        let bundle = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bundle = bundleIdentifier.trimmed
         return bundle.isEmpty ? .appName(name) : .appBundle(bundle.lowercased())
     }
 }
@@ -24,7 +24,10 @@ public struct ActivityUsage: Identifiable, Sendable {
     public let lastUsed: Date
     public let category: ActivityCategory
     public let sessions: [ActivitySession]
-    public let entries: [ActivityUsageEntry]
+
+    /// The windows or pages used, longest first. Worked out when asked for: only the detail
+    /// of one app or website shows them.
+    public var entries: [ActivityUsageEntry] { ActivityUsageDay.rankedEntries(in: sessions) }
 
     /// The device every session came from, or nil when they came from more than one.
     public var device: ActivityDeviceKind? {
@@ -63,12 +66,31 @@ public struct ActivityUsageDay: Sendable {
         var appSessions: [ActivityUsageID: [ActivitySession]] = [:]
         var appOnlySessions: [ActivityUsageID: [ActivitySession]] = [:]
         var websiteSessions: [ActivityUsageID: [ActivitySession]] = [:]
+        // The same few apps and sites come back all day, so each is resolved once.
+        var appIDs: [String: ActivityUsageID] = [:]
+        var websiteIDs: [String: ActivityUsageID?] = [:]
 
         for session in activeSessions {
-            let appID = ActivityUsageID.app(named: session.appName, bundleIdentifier: session.bundleIdentifier)
+            let appID: ActivityUsageID
+            if let known = appIDs[session.bundleIdentifier] {
+                appID = known
+            } else {
+                appID = .app(named: session.appName, bundleIdentifier: session.bundleIdentifier)
+                // Without a bundle, the name identifies the app.
+                if case .appBundle = appID { appIDs[session.bundleIdentifier] = appID }
+            }
             appSessions[appID, default: []].append(session)
-            if let website = session.domain.flatMap(DomainRules.normalize) {
-                websiteSessions[.website(website), default: []].append(session)
+            var websiteID: ActivityUsageID?
+            if let domain = session.domain {
+                if let known = websiteIDs[domain] {
+                    websiteID = known
+                } else {
+                    websiteID = DomainRules.normalize(domain).map(ActivityUsageID.website)
+                    websiteIDs[domain] = .some(websiteID)
+                }
+            }
+            if let websiteID {
+                websiteSessions[websiteID, default: []].append(session)
             } else {
                 appOnlySessions[appID, default: []].append(session)
             }
@@ -113,9 +135,7 @@ public struct ActivityUsageDay: Sendable {
     }
 
     private static func usage(for id: ActivityUsageID, sessions: [ActivitySession]) -> ActivityUsage? {
-        let ordered = sessions.sorted { left, right in
-            left.startedAt == right.startedAt ? left.id < right.id : left.startedAt < right.startedAt
-        }
+        let ordered = sessions.inStartOrder
         let totals = ActivityCategoryTotal.ranked(in: ordered)
         guard let first = ordered.first, let latest = ordered.last,
               let lastUsed = ordered.lazy.map(\.endedAt).max(),
@@ -128,14 +148,13 @@ public struct ActivityUsageDay: Sendable {
         }
         return ActivityUsage(
             id: id, name: name, seconds: totals.reduce(0) { $0 + $1.seconds },
-            firstUsed: first.startedAt, lastUsed: lastUsed, category: primaryCategory,
-            sessions: ordered, entries: rankedEntries(in: ordered)
+            firstUsed: first.startedAt, lastUsed: lastUsed, category: primaryCategory, sessions: ordered
         )
     }
 
-    private static func rankedEntries(in sessions: [ActivitySession]) -> [ActivityUsageEntry] {
+    fileprivate static func rankedEntries(in sessions: [ActivitySession]) -> [ActivityUsageEntry] {
         let groups = Dictionary(grouping: sessions) { session -> ActivityUsageEntryID in
-            guard let title = session.windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else {
+            guard let title = session.windowTitle?.trimmed, !title.isEmpty else {
                 return .untitled(sessionID: session.id)
             }
             return .titled(domain: session.domain.flatMap(DomainRules.normalize), title: title)
@@ -165,5 +184,18 @@ public struct ActivityUsageDay: Sendable {
             if left.firstUsed != right.firstUsed { return left.firstUsed < right.firstUsed }
             return left.sessions[0].id < right.sessions[0].id
         }
+    }
+}
+
+extension Array where Element == ActivitySession {
+    /// By start, then id. Visits are usually in order already, so this checks before sorting.
+    var inStartOrder: [ActivitySession] {
+        func precedes(_ left: ActivitySession, _ right: ActivitySession) -> Bool {
+            left.startedAt == right.startedAt ? left.id < right.id : left.startedAt < right.startedAt
+        }
+        for index in indices.dropFirst() where precedes(self[index], self[index - 1]) {
+            return sorted(by: precedes)
+        }
+        return self
     }
 }

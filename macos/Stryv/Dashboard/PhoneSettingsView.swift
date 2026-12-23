@@ -15,9 +15,7 @@ struct PhoneSettingsView: View {
                     subtitle: "Show your iPhone's Screen Time beside your Mac's. It arrives through iCloud, so it can be minutes or hours behind."
                 ) {
                     Toggle("Include iPhone activity", isOn: Binding(get: { phone.isEnabled }, set: { phone.setEnabled($0) }))
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .labelsHidden()
+                        .toggleStyle(DashSwitchStyle(showsLabel: false))
                         .help(phone.isEnabled ? "Stop bringing in iPhone activity" : "Bring in iPhone activity")
                         .accessibilityLabel("Include iPhone activity")
                 }
@@ -216,9 +214,9 @@ struct PhoneSettingsView: View {
                             .foregroundStyle(Dash.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
+                .toggleStyle(DashSwitchStyle())
             }
         }
     }

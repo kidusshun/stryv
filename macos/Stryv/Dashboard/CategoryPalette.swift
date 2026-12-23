@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 import StryvCore
 
@@ -110,8 +111,25 @@ enum CategoryPalette {
         ([graphite, stone] + swatches).map { ($0.hex, $0) }, uniquingKeysWith: { first, _ in first }
     )
 
+    /// Tones already resolved. Every mark and label on the dashboard asks for one.
+    private static let resolved = OSAllocatedUnfairLock(initialState: [ToneKey: CategoryTone]())
+
+    private struct ToneKey: Hashable {
+        let id: String
+        let name: String
+        let hex: String
+    }
+
     /// The tone a category is drawn in.
     static func tone(for category: ActivityCategory) -> CategoryTone {
+        let key = ToneKey(id: category.id, name: category.name, hex: category.colorHex)
+        if let tone = resolved.withLock({ $0[key] }) { return tone }
+        let tone = resolveTone(for: category)
+        resolved.withLock { $0[key] = tone }
+        return tone
+    }
+
+    private static func resolveTone(for category: ActivityCategory) -> CategoryTone {
         let hex = normalized(category.colorHex)
         let match = legacy.first { entry in
             entry.hex == hex && (entry.id == category.id
