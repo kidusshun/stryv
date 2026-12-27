@@ -36,6 +36,11 @@ menu bar, shows reports in a separate dashboard, blocks websites and plays focus
   list, and while youtube.com is blocked. You can pick any track, and a playlist picks up at the
   track that played last. A single video or Short works too, and repeats until
   you stop it. Everything must be Public or Unlisted.
+- **Plays Spotify too.** Paste a playlist, album, song, podcast or episode link. Stryv's controls then drive the
+  installed Spotify app, which opens in the background and plays full songs with the account
+  signed in there. macOS asks once whether Stryv may control Spotify. Names and lengths for the
+  first 100 tracks come from Spotify's public embed page; longer and private playlists still
+  play. A single song repeats until you choose something else. Video mode is for YouTube only.
 - **Quotes on the blocked screen.** A shuffled deck (`QuoteDeck.focus` in `StryvCore`) deals a
   new quote each time the screen appears, then rotates every 20 seconds. Every quote shows
   once before any repeats.
@@ -129,7 +134,7 @@ What it doesn't stop: an admin can unload the daemon and edit `/etc/hosts` by ha
 | Path | What |
 |---|---|
 | `project.yml` | XcodeGen project definition (the `.xcodeproj` is generated, not committed) |
-| `StryvCore/` | Shared logic: activity classification, iPhone Screen Time parsing, block engine, domain rules, XPC protocol, playlists and videos |
+| `StryvCore/` | Shared logic: activity classification, iPhone Screen Time parsing, block engine, domain rules, XPC protocol, YouTube and Spotify links |
 | `StryvBlockd/` | Root daemon: XPC listener and event sources |
 | `Stryv/` | The app: dashboard, activity tracker, menu bar popover, daemon client and installer, browser overlay, focus music |
 | `StryvCoreTests/` | Swift Testing tests for the engine (temporary files and fake clocks, no root) |

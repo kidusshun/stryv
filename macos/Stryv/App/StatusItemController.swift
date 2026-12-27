@@ -69,6 +69,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         guard player == nil else { return }
         let player = FocusPlayer()
         self.player = player
+        // Spotify takes the focus for a moment when it starts, which mustn't close the popover.
+        player.onSpotifyTakingFocus = { [weak self] isTaking in
+            self?.popover.behavior = isTaking ? .applicationDefined : .transient
+        }
         let hosting = NSHostingController(rootView: makeContent(player: player))
         hosting.sizingOptions = [.preferredContentSize]
         popover.contentViewController = hosting
@@ -101,7 +105,10 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         resignObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.closePopover() }
+            MainActor.assumeIsolated {
+                guard let self, self.popover.behavior == .transient else { return }
+                self.closePopover()
+            }
         }
     }
 

@@ -1,38 +1,47 @@
 import Foundation
 
-/// One video in a playlist.
+/// One track of a playlist or album.
 public struct FocusTrack: Codable, Hashable, Identifiable, Sendable {
-    /// The YouTube video ID.
+    /// The YouTube video ID or Spotify track URI.
     public var id: String
     public var title: String?
-    /// As YouTube shows it, like "30:02".
+    /// Known for Spotify tracks.
+    public var artist: String?
+    /// Like "30:02".
     public var length: String?
 
-    public init(id: String, title: String? = nil, length: String? = nil) {
+    public init(id: String, title: String? = nil, artist: String? = nil, length: String? = nil) {
         self.id = id
         self.title = title
+        self.artist = artist
         self.length = length
     }
 }
 
-/// Something to play while focusing: a YouTube playlist, or a single video or Short.
+/// Something to play while focusing: a YouTube playlist, video or Short, or a Spotify playlist,
+/// album, song, podcast or podcast episode.
 public struct FocusSource: Codable, Hashable, Identifiable, Sendable {
     public enum Kind: String, Codable, Sendable {
         case playlist
         case video
         case short
+        case spotifyPlaylist
+        case spotifyAlbum
+        case spotifySong
+        case spotifyShow
+        case spotifyEpisode
     }
 
-    /// The YouTube playlist ID (the `list=` value) or video ID.
+    /// The YouTube playlist ID (the `list=` value) or video ID, or the Spotify URI.
     public var id: String
     public var kind: Kind
-    /// Empty for a video until its title is known.
+    /// Empty for a video, song or episode until its title is known.
     public var name: String
-    /// A playlist's tracks in order, read from its YouTube page and cached. Playing these
+    /// The tracks in order, read from the source's page and cached. For YouTube, playing these
     /// as an explicit queue works even when YouTube's playlist embed refuses the list, and
     /// while youtube.com itself is blocked.
     public var tracks: [FocusTrack]
-    /// The playlist track that played last, where it picks up next time.
+    /// The track that played last, where a playlist or album picks up next time.
     public var lastTrackID: String?
 
     public init(id: String, kind: Kind = .playlist, name: String, tracks: [FocusTrack] = [], lastTrackID: String? = nil) {
@@ -63,13 +72,30 @@ public struct FocusSource: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
-    public var isSingleVideo: Bool { kind != .playlist }
+    /// One video, song or episode, with no track list.
+    public var isSingle: Bool {
+        switch kind {
+        case .video, .short, .spotifySong, .spotifyEpisode: true
+        case .playlist, .spotifyPlaylist, .spotifyAlbum, .spotifyShow: false
+        }
+    }
+
+    public var isSpotify: Bool {
+        switch kind {
+        case .spotifyPlaylist, .spotifyAlbum, .spotifySong, .spotifyShow, .spotifyEpisode: true
+        case .playlist, .video, .short: false
+        }
+    }
 
     public var kindName: String {
         switch kind {
-        case .playlist: "Playlist"
+        case .playlist, .spotifyPlaylist: "Playlist"
         case .video: "Video"
         case .short: "Short"
+        case .spotifyAlbum: "Album"
+        case .spotifySong: "Song"
+        case .spotifyShow: "Podcast"
+        case .spotifyEpisode: "Podcast episode"
         }
     }
 
@@ -77,11 +103,16 @@ public struct FocusSource: Codable, Hashable, Identifiable, Sendable {
         name.isEmpty ? kindName : name
     }
 
-    /// Played through YouTube's privacy-enhanced embed host, which keeps working while
-    /// youtube.com itself is blocked.
+    /// Where a playlist or album picks up: the track that played last, or the first one.
+    public var startTrack: FocusTrack? {
+        tracks.first { $0.id == lastTrackID } ?? tracks.first
+    }
+
+    /// For YouTube sources: played through its privacy-enhanced embed host, which keeps working
+    /// while youtube.com itself is blocked.
     public var embedURL: URL {
-        let queue = isSingleVideo ? [id] : tracks.map(\.id)
-        let start = queue.first { $0 == lastTrackID } ?? queue.first
+        let queue = isSingle ? [id] : tracks.map(\.id)
+        let start = isSingle ? id : startTrack?.id
         var components: URLComponents
         if let start {
             components = URLComponents(string: "https://www.youtube-nocookie.com/embed/\(start)")!
@@ -90,7 +121,7 @@ public struct FocusSource: Codable, Hashable, Identifiable, Sendable {
             components = URLComponents(string: "https://www.youtube-nocookie.com/embed/videoseries")!
             components.queryItems = [URLQueryItem(name: "list", value: id)]
         }
-        if isSingleVideo {
+        if isSingle {
             // Repeats, instead of ending on YouTube's grid of suggested videos.
             components.queryItems!.append(URLQueryItem(name: "loop", value: "1"))
         }
@@ -101,9 +132,11 @@ public struct FocusSource: Codable, Hashable, Identifiable, Sendable {
         return components.url!
     }
 
-    /// The playlist's page, which lists its tracks. A single video has none.
-    public var playlistPageURL: URL? {
-        isSingleVideo ? nil : URL(string: "https://www.youtube.com/playlist?list=\(id)")
+    /// The page that gives the source's name and tracks. A single video has none; the player
+    /// reports its title.
+    public var pageURL: URL? {
+        if isSpotify { return SpotifyLink(id)?.embedURL }
+        return isSingle ? nil : URL(string: "https://www.youtube.com/playlist?list=\(id)")
     }
 }
 
