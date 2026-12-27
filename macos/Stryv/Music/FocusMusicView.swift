@@ -46,12 +46,11 @@ struct FocusMusicView: View {
             HStack(spacing: 11) {
                 Artwork(url: player.artworkURL)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(player.trackTitle ?? (player.state == .loading ? "Loading…" : "Focus music"))
-                        .font(TypeScale.bodyStrong)
+                    trackLabel
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .help(player.trackTitle ?? "")
+                        .help([player.trackTitle, player.trackArtist].compactMap { $0 }.joined(separator: " · "))
                     HStack(spacing: 6) {
                         sourceMenu
                         if player.queue.count > 1 {
@@ -70,7 +69,7 @@ struct FocusMusicView: View {
                     }
                     .help(player.isPlaying ? "Pause" : "Play")
                 }
-                if !isSingleVideo {
+                if !isSingle {
                     IconButton(systemImage: "forward.fill", size: 26) { player.nextTrack() }
                         .help("Next track")
                 }
@@ -85,12 +84,19 @@ struct FocusMusicView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(isExpanded ? "Fewer controls" : "Volume, seeking and video")
+                .help(isExpanded ? "Fewer controls" : player.playsInSpotify ? "Volume and seeking" : "Volume, seeking and video")
             }
             if !isExpanded {
                 ThinProgress(fraction: player.duration > 0 ? player.position / player.duration : 0)
             }
         }
+    }
+
+    private var trackLabel: Text {
+        let title = Text(player.trackTitle ?? (player.state == .loading ? "Loading…" : "Focus music"))
+            .font(TypeScale.bodyStrong)
+        guard player.trackTitle != nil, let artist = player.trackArtist else { return title }
+        return title + Text("  \(artist)").font(TypeScale.body).foregroundColor(.secondary)
     }
 
     private var tracksToggle: some View {
@@ -100,7 +106,7 @@ struct FocusMusicView: View {
             HStack(spacing: 4) {
                 Image(systemName: "list.bullet")
                     .font(.system(size: 9, weight: .semibold))
-                Text("\(player.trackIndex + 1)/\(player.queue.count)")
+                Text(player.trackIndex.map { "\($0 + 1)/\(player.queue.count)" } ?? "Tracks")
                     .font(TypeScale.meta.monospacedDigit())
             }
             .foregroundStyle(showsTracks ? Theme.ember : Color.secondary)
@@ -114,7 +120,7 @@ struct FocusMusicView: View {
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if player.showsVideo {
+            if player.showsVideo, !player.playsInSpotify {
                 VideoSurface(player: player)
                     .aspectRatio(player.showsPortrait ? 9 / 16 : 16 / 9, contentMode: .fit)
                     .frame(width: player.showsPortrait ? 180 : nil, height: player.showsPortrait ? 320 : nil)
@@ -123,8 +129,8 @@ struct FocusMusicView: View {
             }
             ProgressScrubber(position: player.position, duration: player.duration) { player.seek(to: $0) }
             HStack(spacing: 10) {
-                IconButton(systemImage: isSingleVideo ? "backward.end.fill" : "backward.fill", size: 26) { player.previousTrack() }
-                    .help(isSingleVideo ? "Start over" : "Previous track")
+                IconButton(systemImage: isSingle ? "backward.end.fill" : "backward.fill", size: 26) { player.previousTrack() }
+                    .help(isSingle ? "Start over" : "Previous track")
                 Image(systemName: volumeIcon)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -132,19 +138,21 @@ struct FocusMusicView: View {
                 VolumeSlider(volume: $player.volume)
                     .frame(minWidth: 150, maxWidth: .infinity)
                     .help("Volume \(Int(player.volume))%")
-                Picker("Mode", selection: $player.showsVideo) {
-                    Image(systemName: "waveform").help("Audio only").tag(false)
-                    Image(systemName: "play.rectangle").help("Show video").tag(true)
+                if !player.playsInSpotify {
+                    Picker("Mode", selection: $player.showsVideo) {
+                        Image(systemName: "waveform").help("Audio only").tag(false)
+                        Image(systemName: "play.rectangle").help("Show video").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
             }
         }
     }
 
-    private var isSingleVideo: Bool {
-        player.selectedSource?.isSingleVideo == true
+    private var isSingle: Bool {
+        player.selectedSource?.isSingle == true
     }
 
     private var volumeIcon: String {
@@ -170,11 +178,11 @@ struct FocusMusicView: View {
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Play a YouTube playlist, video or Short while you work. It keeps playing while YouTube is blocked.")
+            Text("Play something from YouTube or Spotify while you work. YouTube music keeps playing while YouTube is blocked.")
                 .font(TypeScale.body)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Add from YouTube") { isAdding = true }
+            Button("Add music") { isAdding = true }
                 .buttonStyle(TextActionStyle())
         }
     }
@@ -183,16 +191,20 @@ struct FocusMusicView: View {
 
     private var sourceMenu: some View {
         Menu {
-            let playlists = player.sources.filter { !$0.isSingleVideo }
-            let videos = player.sources.filter(\.isSingleVideo)
-            if playlists.isEmpty || videos.isEmpty {
+            let groups = [
+                ("Playlists", player.sources.filter { !$0.isSpotify && !$0.isSingle }),
+                ("Videos", player.sources.filter { !$0.isSpotify && $0.isSingle }),
+                ("Spotify", player.sources.filter(\.isSpotify)),
+            ].filter { !$0.1.isEmpty }
+            if groups.count < 2 {
                 sourceItems(player.sources)
             } else {
-                Section("Playlists") { sourceItems(playlists) }
-                Section("Videos") { sourceItems(videos) }
+                ForEach(groups, id: \.0) { title, sources in
+                    Section(title) { sourceItems(sources) }
+                }
             }
             Divider()
-            Button("Add from YouTube…") { isAdding = true }
+            Button("Add music…") { isAdding = true }
             Button("Reload player") { player.reload() }
             if let selected = player.selectedSource {
                 Button("Remove “\(Format.truncated(selected.displayName, to: 40))”", role: .destructive) { player.removeSelected() }
@@ -210,7 +222,7 @@ struct FocusMusicView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Switch playlist or video")
+        .help("Switch music")
     }
 
     private func sourceItems(_ sources: [FocusSource]) -> some View {
@@ -228,18 +240,18 @@ struct FocusMusicView: View {
         }
     }
 
-    /// A video usually goes by its own title, which is already shown above this label.
+    /// A video or song usually goes by its own title, which is already shown above this label.
     private var sourceLabel: String {
         guard let source = player.selectedSource else { return "Playlists" }
-        if source.isSingleVideo, source.name == player.trackTitle { return source.kindName }
+        if source.isSingle, source.name == player.trackTitle { return source.kindName }
         return Format.truncated(source.displayName, to: 28)
     }
 
     private var addForm: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Add from YouTube")
+            Text("Add music")
                 .font(TypeScale.title)
-            InputWell(systemImage: "link", placeholder: "Playlist, video or Short link", text: $newLink, onSubmit: add)
+            InputWell(systemImage: "link", placeholder: "YouTube or Spotify link", text: $newLink, onSubmit: add)
                 .onChange(of: newLink) { addFailed = false }
             if let link = YouTubeLink(newLink), link.videoID != nil, link.playlistID != nil {
                 Picker("Add", selection: $videoOnly) {
@@ -248,11 +260,16 @@ struct FocusMusicView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+            } else if SpotifyLink(newLink)?.songURI != nil {
+                Picker("Add", selection: $videoOnly) {
+                    Text("Whole album").tag(false)
+                    Text("Just this song").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
             }
-            InputWell(systemImage: "textformat", placeholder: "Name (uses the YouTube title if empty)", text: $newName, onSubmit: add)
-            Text(addFailed
-                ? "That isn't a YouTube playlist, video or Short link."
-                : "It must be Public or Unlisted. Private ones can't play outside YouTube.")
+            InputWell(systemImage: "textformat", placeholder: "Name (uses its own title if empty)", text: $newName, onSubmit: add)
+            Text(addHint)
                 .font(TypeScale.meta)
                 .foregroundStyle(addFailed ? Theme.ember : Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -268,14 +285,23 @@ struct FocusMusicView: View {
         }
     }
 
+    private var addHint: String {
+        if addFailed { return "That isn't a YouTube playlist, video or Short, or a Spotify playlist, album, song or podcast." }
+        if SpotifyLink(newLink) != nil { return "It plays in the Spotify app, which opens in the background. Private playlists play without a track list." }
+        return "YouTube playlists and videos must be Public or Unlisted. Spotify plays through its own app."
+    }
+
     private func add() {
         // Return can reach this through both the field and the default button.
         guard isAdding, !newLink.isEmpty else { return }
-        guard let link = YouTubeLink(newLink) else {
+        if let link = SpotifyLink(newLink) {
+            player.add(videoOnly ? link.songLink ?? link : link, name: newName)
+        } else if let link = YouTubeLink(newLink) {
+            player.add(link, name: newName, videoOnly: videoOnly)
+        } else {
             addFailed = true
             return
         }
-        player.add(link, name: newName, videoOnly: videoOnly)
         resetForm()
     }
 
@@ -291,7 +317,7 @@ struct FocusMusicView: View {
 /// The playlist's tracks. Opens scrolled to the current one; clicking a track plays it.
 private struct TrackList: View {
     let tracks: [FocusTrack]
-    let currentIndex: Int
+    let currentIndex: Int?
     let isPlaying: Bool
     let onPlay: (Int) -> Void
 
@@ -314,7 +340,7 @@ private struct TrackList: View {
                 }
             }
             .frame(height: Self.rowHeight * min(CGFloat(tracks.count), Self.visibleRows))
-            .onAppear { proxy.scrollTo(currentIndex, anchor: .center) }
+            .onAppear { if let currentIndex { proxy.scrollTo(currentIndex, anchor: .center) } }
         }
         .padding(4)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.wash))
@@ -334,9 +360,7 @@ private struct TrackRow: View {
             HStack(spacing: 8) {
                 marker
                     .frame(width: 20)
-                Text(track.title ?? "Track \(number)")
-                    .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
-                    .foregroundStyle(isCurrent ? Theme.ember : Color.primary)
+                label
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let length = track.length {
@@ -352,7 +376,15 @@ private struct TrackRow: View {
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
-        .help(track.title ?? "")
+        .help([track.title, track.artist].compactMap { $0 }.joined(separator: " · "))
+    }
+
+    private var label: Text {
+        let title = Text(track.title ?? "Track \(number)")
+            .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+            .foregroundColor(isCurrent ? Theme.ember : .primary)
+        guard let artist = track.artist else { return title }
+        return title + Text("  \(artist)").font(.system(size: 12)).foregroundColor(.secondary)
     }
 
     @ViewBuilder

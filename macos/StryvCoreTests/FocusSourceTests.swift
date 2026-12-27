@@ -99,6 +99,7 @@ struct FocusSourceTests {
     @Test(arguments: [
         FocusSource(id: "4dF3TMITnkM", kind: .short, name: "clip"),
         FocusSource(id: "PLLLbpwy-JBzA", name: "mine", tracks: [FocusTrack(id: "NHOFkcun06s", title: "One", length: "30:02")], lastTrackID: "NHOFkcun06s"),
+        FocusSource(id: "spotify:album:4aawyAB9vmqN3uQ7FjRGTy", kind: .spotifyAlbum, name: "a", tracks: [FocusTrack(id: "spotify:track:6OmhkSOpvYBokMKQxpIGx2", title: "One", artist: "Someone", length: "1:25")]),
     ])
     func savesAndRestores(source: FocusSource) throws {
         let data = try JSONEncoder().encode(source)

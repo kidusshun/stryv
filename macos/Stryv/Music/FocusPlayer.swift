@@ -9,6 +9,8 @@ import WebKit
 ///
 /// The player page comes from youtube-nocookie.com, which keeps working while youtube.com is
 /// blocked.
+///
+/// Spotify sources play in the Spotify app instead, driven by the same buttons (see SpotifyApp).
 @MainActor
 final class FocusPlayer: NSObject, ObservableObject {
     static let defaultSources = [
@@ -16,6 +18,9 @@ final class FocusPlayer: NSObject, ObservableObject {
         FocusSource(id: "PLAU5-CEOGjbuJmA2gmtvO0hsE3DK78NUX", name: "brain.fm"),
         FocusSource(id: "PLLLbpwy-JBzA", name: "alex shouting at me"),
     ]
+
+    /// Until its name is known. Spotify's page doesn't give it where podcasts aren't available.
+    private static let unnamedPodcast = "New podcast"
 
     enum PlaybackState: Equatable {
         case loading
@@ -32,9 +37,13 @@ final class FocusPlayer: NSObject, ObservableObject {
     @Published private(set) var selectedID: String?
     @Published private(set) var state: PlaybackState = .loading
     @Published private(set) var trackTitle: String?
-    @Published private(set) var videoID: String?
-    @Published private(set) var trackIndex = 0
-    /// The video IDs the player is working through, in order.
+    /// Known for Spotify tracks.
+    @Published private(set) var trackArtist: String?
+    /// The YouTube video ID or Spotify track URI.
+    @Published private(set) var trackID: String?
+    /// Nil when Spotify plays a track that isn't among those Stryv knows.
+    @Published private(set) var trackIndex: Int? = 0
+    /// The track IDs the player is working through, in order.
     @Published private(set) var queue: [String] = []
     @Published private(set) var position: TimeInterval = 0
     @Published private(set) var duration: TimeInterval = 0
@@ -67,6 +76,23 @@ final class FocusPlayer: NSObject, ObservableObject {
     /// would otherwise be taken for the new source's.
     private var isAwaitingPage = true
     private var mediaKeyMonitors: [Any] = []
+
+    private let spotify = SpotifyApp()
+    @Published private var spotifyArtworkURL: URL?
+    /// Whether Spotify has the selected source loaded, so play resumes it instead of starting it.
+    private var isLoadedInSpotify = false
+    private var isStartingSpotify = false
+    /// Called with true when Spotify is about to come to the front for a moment, and with false
+    /// once that's over.
+    var onSpotifyTakingFocus: ((Bool) -> Void)?
+    private var spotifyKeeper: BackgroundKeeper?
+    private var keeperRelease: Task<Void, Never>?
+    private var isSendingVolume = false
+    /// Spotify's own repeat setting, put back after a song that Stryv repeats.
+    private var spotifyRepeatingBefore: Bool?
+    /// When `position` was last known. Spotify reports it only when something changes.
+    private var positionDate = Date()
+    private var positionTicker: Timer?
 
     private enum Keys {
         // Named for when only playlists were supported; renaming would lose saved sources.
@@ -121,6 +147,7 @@ final class FocusPlayer: NSObject, ObservableObject {
         hostContainer.addSubview(webView)
 
         super.init()
+        spotify.onChange = { [weak self] in self?.receive($0) }
         configuration.userContentController.add(WeakScriptHandler(self), name: "stryvPlayer")
         webView.navigationDelegate = self
         hostWindow.orderFrontRegardless()
@@ -131,7 +158,7 @@ final class FocusPlayer: NSObject, ObservableObject {
         // playlists still works later during a block. Single videos need no track list.
         Task { [weak self] in
             guard let self else { return }
-            for source in self.sources where !source.isSingleVideo && source.id != self.selectedID && source.needsTrackDetails {
+            for source in self.sources where !source.isSingle && source.id != self.selectedID && source.needsTrackDetails {
                 await self.refreshTrackList(for: source.id)
             }
         }
@@ -143,7 +170,7 @@ final class FocusPlayer: NSObject, ObservableObject {
 
     /// The player's queue with the titles and lengths Stryv knows. Empty for a single video.
     var tracks: [FocusTrack] {
-        guard let source = selectedSource, !source.isSingleVideo else { return [] }
+        guard let source = selectedSource, !source.isSingle else { return [] }
         let known = Dictionary(source.tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return queue.map { known[$0] ?? FocusTrack(id: $0) }
     }
@@ -154,42 +181,82 @@ final class FocusPlayer: NSObject, ObservableObject {
 
     var isPlaying: Bool { state == .playing || state == .buffering }
 
+    var playsInSpotify: Bool { selectedSource?.isSpotify == true }
+
     var artworkURL: URL? {
-        videoID.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/mqdefault.jpg") }
+        if playsInSpotify { return spotifyArtworkURL }
+        return trackID.flatMap { URL(string: "https://i.ytimg.com/vi/\($0)/mqdefault.jpg") }
     }
 
     // MARK: - Controls
 
     func togglePlayback() {
-        run(isPlaying ? "p.pauseVideo()" : "p.playVideo()")
+        guard playsInSpotify else {
+            run(isPlaying ? "p.pauseVideo()" : "p.playVideo()")
+            return
+        }
+        if isPlaying {
+            sendToSpotify(.pause)
+        } else if isLoadedInSpotify {
+            sendToSpotify(.play)
+        } else {
+            startSpotify(track: selectedSource?.startTrack?.id)
+        }
     }
 
     func nextTrack() {
-        run("p.nextVideo()")
+        guard playsInSpotify else {
+            run("p.nextVideo()")
+            return
+        }
+        if isLoadedInSpotify {
+            sendToSpotify(.next)
+        } else if !queue.isEmpty {
+            playTrack(at: ((trackIndex ?? -1) + 1) % queue.count)
+        }
     }
 
     func previousTrack() {
         // Like a music app: restart the track unless it just began.
-        run(position > 3 || selectedSource?.isSingleVideo == true ? "p.seekTo(0, true)" : "p.previousVideo()")
+        let restarts = position > 3 || selectedSource?.isSingle == true
+        guard playsInSpotify else {
+            run(restarts ? "p.seekTo(0, true)" : "p.previousVideo()")
+            return
+        }
+        if isLoadedInSpotify {
+            sendToSpotify(restarts ? .seek(0) : .previous)
+            if restarts { setPosition(0) }
+        } else if let trackIndex, trackIndex > 0 {
+            playTrack(at: trackIndex - 1)
+        }
     }
 
     /// Plays the track at a position in the queue.
     func playTrack(at index: Int) {
         guard queue.indices.contains(index) else { return }
-        run("p.playVideoAt(\(index))")
+        if playsInSpotify {
+            startSpotify(track: queue[index])
+        } else {
+            run("p.playVideoAt(\(index))")
+        }
     }
 
     func seek(to fraction: Double) {
         guard duration > 0 else { return }
         let seconds = max(0, min(duration, fraction * duration))
-        position = seconds
-        run("p.seekTo(\(seconds), true)")
+        setPosition(seconds)
+        if playsInSpotify {
+            sendToSpotify(.seek(seconds))
+        } else {
+            run("p.seekTo(\(seconds), true)")
+        }
     }
 
     // MARK: - Sources
 
     func select(_ sourceID: String) {
         guard sourceID != selectedID else { return }
+        leaveSpotify()
         selectedID = sourceID
         UserDefaults.standard.set(sourceID, forKey: Keys.selected)
         loadSelected()
@@ -216,8 +283,28 @@ final class FocusPlayer: NSObject, ObservableObject {
         }
     }
 
+    /// Adds what a Spotify link points at and selects it. Without a name, its title is used once
+    /// known.
+    func add(_ link: SpotifyLink, name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sources.contains(where: { $0.id == link.uri }) {
+            let placeholder = switch link.kind {
+            case .spotifyAlbum: "New album"
+            case .spotifySong, .spotifyEpisode: ""
+            case .spotifyShow: Self.unnamedPodcast
+            default: "New playlist"
+            }
+            sources.append(FocusSource(id: link.uri, kind: link.kind, name: name.isEmpty ? placeholder : name))
+            if name.isEmpty {
+                Task { await refreshTrackList(for: link.uri, renameFromTitle: true) }
+            }
+        }
+        select(link.uri)
+    }
+
     func removeSelected() {
         guard let selectedID else { return }
+        leaveSpotify()
         sources.removeAll { $0.id == selectedID }
         self.selectedID = nil
         if let first = sources.first?.id {
@@ -230,7 +317,10 @@ final class FocusPlayer: NSObject, ObservableObject {
 
     func reload() {
         if let selectedID { refreshedTrackLists.remove(selectedID) }
+        let retriesSpotify: Bool
+        if playsInSpotify, case .failed = state { retriesSpotify = true } else { retriesSpotify = false }
         loadSelected()
+        if retriesSpotify { startSpotify(track: selectedSource?.startTrack?.id) }
     }
 
     // MARK: - Video mode
@@ -253,27 +343,32 @@ final class FocusPlayer: NSObject, ObservableObject {
 
     // MARK: - Track lists
 
-    /// Reads the playlist's videos from its YouTube page and caches them. Fails quietly
-    /// (for example while youtube.com is blocked); the cached list or YouTube's own playlist
-    /// embed is used instead.
-    @discardableResult
-    private func refreshTrackList(for playlistID: String, renameFromTitle: Bool = false) async -> Bool {
-        guard let pageURL = sources.first(where: { $0.id == playlistID })?.playlistPageURL else { return false }
+    /// Reads the source's tracks from its YouTube or Spotify page and caches them. Fails quietly
+    /// (for example while youtube.com is blocked, or for a private playlist); the cached list is
+    /// used instead, or YouTube's own playlist embed.
+    private func refreshTrackList(for sourceID: String, renameFromTitle: Bool = false) async {
+        guard let source = sources.first(where: { $0.id == sourceID }), let pageURL = source.pageURL else { return }
         var request = URLRequest(url: pageURL, timeoutInterval: 8)
         request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
         request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
         guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let html = String(data: data, encoding: .utf8) else { return false }
-        refreshedTrackLists.insert(playlistID)
-        let tracks = await Task.detached { YouTubePlaylistPage.tracks(in: html, playlistID: playlistID) }.value
-        guard let index = sources.firstIndex(where: { $0.id == playlistID }) else { return false }
+              let html = String(data: data, encoding: .utf8) else { return }
+        refreshedTrackLists.insert(sourceID)
+        let isSpotify = source.isSpotify
+        let (title, tracks) = await Task.detached { () -> (String?, [FocusTrack]) in
+            if isSpotify {
+                let page = SpotifyPage(html: html)
+                return (page?.title, page?.tracks ?? [])
+            }
+            return (YouTubePlaylistPage.title(in: html), YouTubePlaylistPage.tracks(in: html, playlistID: sourceID))
+        }.value
+        guard let index = sources.firstIndex(where: { $0.id == sourceID }) else { return }
         if !tracks.isEmpty, sources[index].tracks != tracks {
             sources[index].tracks = tracks
         }
-        if renameFromTitle, let title = YouTubePlaylistPage.title(in: html) {
+        if renameFromTitle || sources[index].name.isEmpty, let title {
             sources[index].name = title
         }
-        return !tracks.isEmpty
     }
 
     private func saveSources() {
@@ -330,21 +425,29 @@ final class FocusPlayer: NSObject, ObservableObject {
     private func loadSelected() {
         state = .loading
         trackTitle = nil
-        videoID = nil
+        trackArtist = nil
+        trackID = nil
         position = 0
         duration = 0
         trackIndex = 0
         queue = []
         isAwaitingPage = true
         isPortraitVideo = nil
+        spotifyArtworkURL = nil
+        isLoadedInSpotify = false
+        isStartingSpotify = false
+        updatePositionTicker()
         loadGeneration += 1
         retryCount = 0
         let generation = loadGeneration
-        guard let source = selectedSource else {
+        guard let source = selectedSource, !source.isSpotify else {
+            // Stops YouTube. A late failure of its page mustn't count against what's selected now.
+            currentNavigation = nil
             webView.loadHTMLString("<html></html>", baseURL: nil)
+            if selectedSource != nil { loadSpotify() }
             return
         }
-        if source.isSingleVideo || refreshedTrackLists.contains(source.id) {
+        if source.isSingle || refreshedTrackLists.contains(source.id) {
             loadPlayer(for: source)
             return
         }
@@ -412,6 +515,9 @@ final class FocusPlayer: NSObject, ObservableObject {
         didSet {
             guard isDisplayed != oldValue else { return }
             applyProgressReporting()
+            updatePositionTicker()
+            // Catches up with whatever was done in Spotify itself.
+            if isDisplayed { syncWithSpotify() }
         }
     }
 
@@ -421,6 +527,10 @@ final class FocusPlayer: NSObject, ObservableObject {
     }
 
     private func applyVolume() {
+        guard !playsInSpotify else {
+            applySpotifyVolume()
+            return
+        }
         run("p.unMute(); p.setVolume(\(Int(volume.rounded())))")
     }
 
@@ -440,14 +550,14 @@ final class FocusPlayer: NSObject, ObservableObject {
         }
         // YouTube reports a private or missing video only this way, without an error event.
         // In a playlist it's just one track, and the player skips it.
-        if message["unplayable"] as? Bool == true, selectedSource?.isSingleVideo == true {
+        if message["unplayable"] as? Bool == true, selectedSource?.isSingle == true {
             state = .failed(unplayableMessage)
             return
         }
-        let previousVideo = videoID
+        let previousTrackID = trackID
         let wasPlaying = state == .playing
         if let title = message["title"] as? String, !title.isEmpty { trackTitle = title }
-        if let id = message["videoId"] as? String, id.count == 11 { videoID = id }
+        if let id = message["videoId"] as? String, id.count == 11 { trackID = id }
         if let time = message["time"] as? Double { position = time }
         if let total = message["duration"] as? Double { duration = total }
         if let index = message["index"] as? Int { trackIndex = index }
@@ -465,7 +575,7 @@ final class FocusPlayer: NSObject, ObservableObject {
         }
         // YouTube resets volume per track, so re-apply ours when the player is ready, the
         // track changes, or playback starts.
-        if message["ready"] as? Bool == true || videoID != previousVideo || (!wasPlaying && state == .playing) {
+        if message["ready"] as? Bool == true || trackID != previousTrackID || (!wasPlaying && state == .playing) {
             applyVolume()
         }
         if message["ready"] as? Bool == true {
@@ -485,17 +595,263 @@ final class FocusPlayer: NSObject, ObservableObject {
     /// Keeps the playing track's place in its playlist, and its title if it wasn't known. The
     /// player knows titles even while youtube.com is blocked.
     private func rememberTrack() {
-        guard let videoID, let sourceIndex = sources.firstIndex(where: { $0.id == selectedID }) else { return }
+        guard let trackID, let sourceIndex = sources.firstIndex(where: { $0.id == selectedID }) else { return }
         var source = sources[sourceIndex]
-        if source.isSingleVideo {
-            if source.id == videoID, source.name.isEmpty, let trackTitle { source.name = trackTitle }
-        } else if queue.contains(videoID) {
-            source.lastTrackID = videoID
-            if let trackTitle, let index = source.tracks.firstIndex(where: { $0.id == videoID }), source.tracks[index].title == nil {
+        if source.isSingle {
+            if source.id == trackID, source.name.isEmpty, let trackTitle { source.name = trackTitle }
+        } else if queue.contains(trackID) {
+            source.lastTrackID = trackID
+            if let trackTitle, let index = source.tracks.firstIndex(where: { $0.id == trackID }), source.tracks[index].title == nil {
                 source.tracks[index].title = trackTitle
             }
         }
         if source != sources[sourceIndex] { sources[sourceIndex] = source }
+    }
+
+    // MARK: - Spotify
+
+    /// Shows what would play, without starting anything, like YouTube's player does.
+    private func loadSpotify() {
+        state = .ready
+        cueSpotifyTrack()
+        syncWithSpotify()
+        guard let source = selectedSource, !refreshedTrackLists.contains(source.id) else { return }
+        let generation = loadGeneration
+        Task {
+            await refreshTrackList(for: source.id)
+            guard generation == loadGeneration else { return }
+            if isLoadedInSpotify || isStartingSpotify {
+                queue = selectedSource?.tracks.map(\.id) ?? []
+                trackIndex = trackID.flatMap { queue.firstIndex(of: $0) }
+            } else {
+                cueSpotifyTrack()
+                syncWithSpotify()
+            }
+        }
+    }
+
+    private func cueSpotifyTrack() {
+        guard let source = selectedSource else { return }
+        let track = source.startTrack
+        queue = source.tracks.map(\.id)
+        trackID = track?.id
+        trackIndex = track.flatMap { queue.firstIndex(of: $0.id) }
+        trackTitle = track?.title ?? (source.name.isEmpty ? nil : source.name)
+        trackArtist = track?.artist
+    }
+
+    /// Starts the selected source in Spotify, opening the app in the background if needed.
+    private func startSpotify(track: String?) {
+        guard let source = selectedSource, !isStartingSpotify else { return }
+        let generation = loadGeneration
+        isStartingSpotify = true
+        state = .loading
+        Task {
+            do {
+                try await spotify.prepare()
+                guard generation == loadGeneration else { return }
+                let before = try await spotify.nowPlaying()
+                try await spotify.send(.setVolume(Int(volume.rounded())))
+                keepSpotifyInBackground()
+                defer { stopKeepingSpotifyInBackground(generation: generation) }
+                try await spotify.start(track: track, context: source.id)
+                let started = try await waitForSpotify(toPlay: track ?? source.id, after: before, generation: generation)
+                guard generation == loadGeneration else {
+                    // Another source was chosen meanwhile, and Spotify would play over it.
+                    if !isStartingSpotify, !isLoadedInSpotify { try? await spotify.send(.pause) }
+                    return
+                }
+                isStartingSpotify = false
+                guard let started else {
+                    state = .failed("Spotify didn't start playing this. Try it in the Spotify app: you may be offline or signed out, or it may not be available in your country.")
+                    return
+                }
+                isLoadedInSpotify = true
+                receive(started)
+                if source.kind == .spotifySong, spotifyRepeatingBefore == nil {
+                    // Repeats like a single video does, instead of going on to similar songs.
+                    // Nobody wants a podcast episode to start over.
+                    spotifyRepeatingBefore = await spotify.isRepeating()
+                    sendToSpotify(.setRepeating(true))
+                }
+            } catch {
+                guard generation == loadGeneration else { return }
+                isStartingSpotify = false
+                showSpotifyFailure(error)
+            }
+        }
+    }
+
+    private func keepSpotifyInBackground() {
+        keeperRelease?.cancel()
+        spotifyKeeper = BackgroundKeeper(bundleID: SpotifyApp.bundleID)
+        onSpotifyTakingFocus?(spotifyKeeper != nil)
+    }
+
+    /// Once music plays, or didn't start. Spotify can still show itself shortly after.
+    private func stopKeepingSpotifyInBackground(generation: Int) {
+        // A newer start keeps its own.
+        guard generation == loadGeneration || !isStartingSpotify else { return }
+        keeperRelease?.cancel()
+        keeperRelease = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            self?.spotifyKeeper = nil
+            self?.onSpotifyTakingFocus?(false)
+        }
+    }
+
+    /// What Spotify plays once it has started, or nil if it doesn't within 30 seconds. The
+    /// first start after opening it can take over 10.
+    private func waitForSpotify(
+        toPlay uri: String, after before: SpotifyApp.NowPlaying, generation: Int
+    ) async throws -> SpotifyApp.NowPlaying? {
+        for _ in 0..<120 where generation == loadGeneration {
+            try await Task.sleep(for: .milliseconds(250))
+            let now = try await spotify.nowPlaying()
+            guard now.state == .playing else { continue }
+            // When Spotify can't play something, it carries on with what was playing before.
+            if now.trackURI == uri || before.state != .playing || now.trackURI != before.trackURI || now.position < 3 {
+                return now
+            }
+        }
+        return nil
+    }
+
+    /// Reads what Spotify is playing, if it's open and Stryv may control it. Never opens it or
+    /// asks for permission.
+    private func syncWithSpotify() {
+        guard playsInSpotify else { return }
+        let generation = loadGeneration
+        Task {
+            guard await spotify.isReachable(), let now = try? await spotify.nowPlaying(),
+                  generation == loadGeneration else { return }
+            receive(now)
+        }
+    }
+
+    private func receive(_ now: SpotifyApp.NowPlaying) {
+        guard playsInSpotify, !isStartingSpotify else { return }
+        if now.state == .stopped {
+            guard isLoadedInSpotify else { return }
+            isLoadedInSpotify = false
+            state = .ready
+            duration = 0
+            setPosition(0)
+            return
+        }
+        let index = spotifyQueueIndex(of: now)
+        // Something else you play in Spotify isn't this source's, until Stryv has started it.
+        guard isLoadedInSpotify || index != nil || now.trackURI == selectedID else { return }
+        isLoadedInSpotify = true
+        let previousTrackID = trackID
+        trackIndex = index
+        trackID = index.map { queue[$0] } ?? now.trackURI
+        trackTitle = now.title
+        let isEpisode = now.trackURI?.hasPrefix("spotify:episode:") == true
+        trackArtist = [now.artist, isEpisode ? now.album : nil].compactMap { $0 }.first { !$0.isEmpty }
+        duration = now.duration
+        state = now.state == .playing ? .playing : .paused
+        setPosition(now.position)
+        rememberTrack()
+        if isEpisode, let show = trackArtist, let index = sources.firstIndex(where: { $0.id == selectedID && $0.name == Self.unnamedPodcast }) {
+            sources[index].name = show
+        }
+        if trackID != previousTrackID || spotifyArtworkURL == nil { refreshSpotifyArtwork() }
+    }
+
+    /// Spotify can play another release of a listed song, with its own ID, where the listed one
+    /// isn't available. Then the title and artist find it.
+    private func spotifyQueueIndex(of now: SpotifyApp.NowPlaying) -> Int? {
+        if let index = trackIndex, queue.indices.contains(index), queue[index] == now.trackURI { return index }
+        if let uri = now.trackURI, let index = queue.firstIndex(of: uri) { return index }
+        guard let title = now.title, let artist = now.artist else { return nil }
+        return tracks.firstIndex { $0.title == title && $0.artist?.hasPrefix(artist) == true }
+    }
+
+    private func refreshSpotifyArtwork() {
+        let expected = trackID
+        Task {
+            let url = await spotify.artworkURL()
+            if playsInSpotify, trackID == expected { spotifyArtworkURL = url }
+        }
+    }
+
+    private func sendToSpotify(_ command: SpotifyApp.Command) {
+        let generation = loadGeneration
+        Task {
+            do {
+                try await spotify.send(command)
+            } catch {
+                if generation == loadGeneration { showSpotifyFailure(error) }
+            }
+        }
+    }
+
+    /// Dragging the volume changes it faster than Spotify answers, so only the latest is sent.
+    private func applySpotifyVolume() {
+        guard isLoadedInSpotify, !isSendingVolume else { return }
+        isSendingVolume = true
+        Task {
+            var sent: Int?
+            while playsInSpotify, sent != Int(volume.rounded()) {
+                let level = Int(volume.rounded())
+                try? await spotify.send(.setVolume(level))
+                sent = level
+            }
+            isSendingVolume = false
+        }
+    }
+
+    /// Stops Spotify before another source is selected, and puts its repeat setting back.
+    private func leaveSpotify() {
+        guard playsInSpotify else { return }
+        let pauses = isPlaying
+        let repeating = spotifyRepeatingBefore
+        spotifyRepeatingBefore = nil
+        Task {
+            if pauses { try? await spotify.send(.pause) }
+            if let repeating { try? await spotify.send(.setRepeating(repeating)) }
+        }
+    }
+
+    private func showSpotifyFailure(_ error: Error) {
+        switch error as? SpotifyApp.Failure {
+        case .notInstalled:
+            state = .failed("Install the Spotify app to play this.")
+        case .notAllowed:
+            state = .failed("Allow Stryv to control Spotify in System Settings → Privacy & Security → Automation.")
+        default:
+            isLoadedInSpotify = false
+            state = .failed("Spotify isn't responding.")
+        }
+        updatePositionTicker()
+    }
+
+    private func setPosition(_ seconds: TimeInterval) {
+        position = seconds
+        positionDate = Date()
+        updatePositionTicker()
+    }
+
+    /// Moves the position on once a second while the popover shows it. YouTube's page reports
+    /// its own.
+    private func updatePositionTicker() {
+        positionTicker?.invalidate()
+        positionTicker = nil
+        guard isDisplayed, playsInSpotify, state == .playing else { return }
+        let start = (position: position, date: positionDate)
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.position = min(self.duration, start.position + Date().timeIntervalSince(start.date))
+                // Spotify doesn't announce a repeating song starting over.
+                if self.position >= self.duration { self.syncWithSpotify() }
+            }
+        }
+        timer.tolerance = 0.1
+        RunLoop.main.add(timer, forMode: .common)
+        positionTicker = timer
     }
 
     /// Reports player events to Stryv: readiness, state changes, track changes, and, while
