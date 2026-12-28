@@ -6,6 +6,7 @@ import StryvCore
 struct DashboardRootView: View {
     @EnvironmentObject private var tracking: TrackingModel
     @EnvironmentObject private var navigation: DashboardNavigation
+    let lockInSites: @MainActor () -> [String]
     /// Last known answer; kept as-is when a check fails or is cancelled.
     @State private var hasUncategorizedActivity = false
     /// The throttled revision the next review check runs for; `nil` until the first one arrives.
@@ -37,7 +38,7 @@ struct DashboardRootView: View {
         .foregroundStyle(Dash.textPrimary)
         .tint(Dash.accent)
         .sheet(isPresented: $navigation.isComposingIntent) {
-            IntentComposerView()
+            IntentComposerView(siteOptions: lockInSites()) { navigation.isComposingIntent = false }
                 .environmentObject(tracking)
                 .preferredColorScheme(.dark)
         }
@@ -229,7 +230,7 @@ private struct IntentSidebarCard: View {
                 .keyboardShortcut("i", modifiers: .command)
                 .help("Start an intent session (⌘I)")
                 .disabled(tracking.categories.isEmpty)
-                .accessibilityHint("Opens a form to name the session, pick a category and set how long it lasts.")
+                .accessibilityHint("Opens a form to pick a category and set how long the session lasts.")
             }
             if let error {
                 Text(error)
@@ -329,6 +330,9 @@ struct ActiveIntentSummary: View {
 
     private var scopeText: String {
         let categoryName = category?.name ?? "its category"
+        if let domains = intent.websiteDomains {
+            return "Only \(domains.joined(separator: ", "))"
+        }
         if let field = intent.field, let pattern = intent.pattern, !pattern.isEmpty {
             return "\(field.label) matching “\(pattern)” counts as \(categoryName)"
         }

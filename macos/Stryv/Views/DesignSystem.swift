@@ -1,3 +1,4 @@
+import StryvCore
 import SwiftUI
 
 /// Stryv's palette, taken from the original app's theme (tailwind.config.js). Text and
@@ -83,6 +84,30 @@ extension InputWell where Trailing == EmptyView {
     }
 }
 
+/// The popover's large time field: you type how long, like "45m" or "1h 30m".
+struct DurationField: View {
+    @Binding var text: String
+    @FocusState private var isFocused: Bool
+
+    private var isInvalid: Bool { !text.isEmpty && DurationParser.minutes(from: text) == nil }
+
+    var body: some View {
+        TextField("2m, 45m, 1h 30m", text: $text)
+            .textFieldStyle(.plain)
+            .font(TypeScale.numerals())
+            .foregroundStyle(isInvalid ? Theme.ember : Color.primary)
+            .focused($isFocused)
+            .padding(.vertical, 2)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(isFocused ? Theme.ember : Theme.hairline)
+                    .frame(height: isFocused ? 2 : 1)
+                    .offset(y: 4)
+            }
+            .help("Type any length from 1 minute to 24 hours, like 2m, 45 min, 1h 30m or 1:30.")
+    }
+}
+
 /// Lays children out left to right, wrapping onto new lines (used for site chips).
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
@@ -155,14 +180,23 @@ struct SiteStack: View {
     }
 }
 
-/// A site as a removable chip.
+/// A site chip with optional selection or removal.
 struct SiteChip: View {
     let domain: String
+    var isSelected = false
     var onRemove: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 6) {
-            SiteMark(domain: domain, size: 15)
+            if isSelected {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.ember)
+                    .frame(width: 15, height: 15)
+                    .accessibilityHidden(true)
+            } else {
+                SiteMark(domain: domain, size: 15)
+            }
             Text(domain)
                 .font(.system(size: 12))
                 .lineLimit(1)
@@ -181,7 +215,7 @@ struct SiteChip: View {
         .padding(.leading, 4)
         .padding(.trailing, onRemove == nil ? 9 : 5)
         .padding(.vertical, 4)
-        .background(Capsule().fill(Theme.wash))
+        .background(Capsule().fill(isSelected ? Theme.ember.opacity(0.22) : Theme.wash))
     }
 }
 

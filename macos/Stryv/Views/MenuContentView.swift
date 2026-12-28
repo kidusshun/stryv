@@ -6,6 +6,8 @@ import StryvCore
 struct MenuContentView: View {
     @EnvironmentObject private var model: BlockModel
     @EnvironmentObject private var overlay: BlockedOverlayController
+    let openDashboard: () -> Void
+    let composeIntent: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -33,7 +35,7 @@ struct MenuContentView: View {
 
             Hairline().padding(.vertical, 18)
 
-            ActivityShortcuts()
+            ActivityShortcuts(openDashboard: openDashboard, composeIntent: composeIntent)
 
             footer
                 .padding(.top, 18)
@@ -161,7 +163,8 @@ private struct HelperNotice: View {
 /// The way into the dashboard, and intent sessions, from the menu bar.
 private struct ActivityShortcuts: View {
     @EnvironmentObject private var tracking: TrackingModel
-    @Environment(\.dashboardActions) private var actions
+    let openDashboard: () -> Void
+    let composeIntent: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -171,9 +174,7 @@ private struct ActivityShortcuts: View {
                 }
             }
             HStack(spacing: 8) {
-                Button {
-                    actions.open(.today)
-                } label: {
+                Button(action: openDashboard) {
                     Label("Dashboard", systemImage: "calendar")
                 }
                 .buttonStyle(QuietButtonStyle())
@@ -181,9 +182,7 @@ private struct ActivityShortcuts: View {
                 .help("Open the dashboard (⌘D)")
 
                 if tracking.activeIntent == nil {
-                    Button {
-                        actions.composeIntent()
-                    } label: {
+                    Button(action: composeIntent) {
                         Label("Intent session", systemImage: "scope")
                     }
                     .buttonStyle(QuietButtonStyle())
@@ -202,6 +201,8 @@ private struct ActiveIntentLine: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { context in
+            let remaining = "\(Format.menuBarRemaining(intent.endsAt.timeIntervalSince(context.date))) left"
+            let categoryName = category?.name ?? "Intent session"
             HStack(spacing: 8) {
                 Circle()
                     .fill(category?.color ?? Theme.ember)
@@ -210,7 +211,7 @@ private struct ActiveIntentLine: View {
                     Text(intent.name)
                         .font(TypeScale.bodyStrong)
                         .lineLimit(1)
-                    Text("\(category?.name ?? "Intent session") · \(Format.menuBarRemaining(intent.endsAt.timeIntervalSince(context.date))) left")
+                    Text(categoryName == intent.name ? remaining : "\(categoryName) · \(remaining)")
                         .font(TypeScale.meta)
                         .foregroundStyle(.secondary)
                 }
