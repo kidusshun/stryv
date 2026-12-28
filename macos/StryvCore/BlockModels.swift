@@ -19,7 +19,7 @@ public struct BlockState: Codable, Equatable, Sendable {
 
     /// The blocked domain that covers `host` (exact match or subdomain), if any.
     public func blockedDomain(covering host: String) -> String? {
-        DomainRules.matchingDomain(for: host, in: domains)
+        DomainRules.blockedDomain(for: host, in: domains)
     }
 }
 

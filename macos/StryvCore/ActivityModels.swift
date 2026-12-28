@@ -306,6 +306,7 @@ public enum ActivityDefaults {
         .init(id: "github", name: "GitHub", field: .domain, pattern: "github.com", categoryID: "work"),
         .init(id: "figma-site", name: "Figma website", field: .domain, pattern: "figma.com", categoryID: "creative"),
         .init(id: "apple-docs", name: "Apple Developer", field: .domain, pattern: "developer.apple.com", categoryID: "learning"),
+        .init(id: "youtube-studio", name: "YouTube Studio", field: .domain, pattern: "studio.youtube.com", categoryID: "work"),
         .init(id: "youtube", name: "YouTube", field: .domain, pattern: "youtube.com", categoryID: "entertainment"),
         .init(id: "instagram", name: "Instagram", field: .domain, pattern: "instagram.com", categoryID: "entertainment"),
         .init(id: "tiktok", name: "TikTok", field: .domain, pattern: "tiktok.com", categoryID: "entertainment"),

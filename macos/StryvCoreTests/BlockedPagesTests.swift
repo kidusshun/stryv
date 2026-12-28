@@ -15,6 +15,14 @@ struct BlockedPagesTests {
         #expect(!blocked.covers(page(nil)))
     }
 
+    @Test func leavesYouTubeStudioOpen() {
+        let blocked = BlockedPages(domains: ["youtube.com"])
+        #expect(!blocked.covers(page("studio.youtube.com")))
+        #expect(blocked.covers(page("notstudio.youtube.com")))
+        #expect(BlockState(domains: ["youtube.com"], startedAt: .now, endsAt: .now)
+            .blockedDomain(covering: "studio.youtube.com") == nil)
+    }
+
     @Test func coversAnErrorPageOnlyInTheBrowserBehindTheBlockedScreen() {
         let blocked = BlockedPages(domains: ["youtube.com"], coveredBrowser: "com.apple.Safari")
         #expect(blocked.covers(page(nil)))
