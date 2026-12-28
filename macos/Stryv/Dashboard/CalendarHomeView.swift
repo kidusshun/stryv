@@ -415,7 +415,7 @@ private struct DevicePicker: View {
         .labelsHidden()
         .controlSize(.small)
         .fixedSize()
-        .help("Count every device, only this Mac, or only your iPhone. Time on both at once counts once, as iPhone time.")
+        .help("Count every device, only this Mac, or only your iPhone. In All, overlapping time counts once. iPhone Mirroring counts as Mac time.")
         .accessibilityLabel("Devices")
     }
 }

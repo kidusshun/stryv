@@ -103,6 +103,29 @@ struct CategoryChangePreview: Sendable {
 /// A single connection owned by its serial queue, including all statements and writes.
 final class ActivityStore: @unchecked Sendable {
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    private static let mirroringRecord = """
+        device_id IS NULL AND is_break = 0
+            AND bundle_identifier = '\(ActivityDevices.mirroringBundleID)' COLLATE NOCASE
+        """
+
+    /// A phone app can stay in the synced focus stream after its Mirroring visit on this Mac ends.
+    /// Use the Mac's end for a visit that began during Mirroring. The original imported end stays
+    /// in the database so the correction follows the available Mac history, even on a later read.
+    /// Only apply it when a single synced phone can be matched to the Mirroring visit.
+    private static let countedEnd = """
+        CASE WHEN device_id = (
+            SELECT min(id) FROM synced_devices WHERE name NOT LIKE '%iPad%'
+            HAVING count(*) = 1
+        ) THEN coalesce((
+            SELECT min(mirror.ended_at)
+            FROM activity_sessions AS mirror
+            WHERE \(mirroringRecord)
+                AND mirror.started_at <= activity_sessions.started_at
+                AND mirror.ended_at > activity_sessions.started_at
+                AND mirror.ended_at < activity_sessions.ended_at
+        ), ended_at) ELSE ended_at END
+        """
+
     private let queue = DispatchQueue(label: "com.stryv.activity-store", qos: .utility)
     private let connection: OpaquePointer
     /// Statements that run over and over, kept ready. Only used on `queue`.
@@ -167,10 +190,12 @@ final class ActivityStore: @unchecked Sendable {
             // pages instead of rewriting a journal file, and is as safe: every save is still
             // synced to disk before the next.
             try execute("PRAGMA journal_mode = WAL")
-            // The review page and its dot only look at these few visits.
+            // Keep review and Mirroring lookups on their small subsets of visits.
             try execute("""
                 CREATE INDEX IF NOT EXISTS activity_sessions_uncategorized ON activity_sessions(category_id)
-                    WHERE category_id = 'uncategorized' AND is_break = 0
+                    WHERE category_id = 'uncategorized' AND is_break = 0;
+                CREATE INDEX IF NOT EXISTS activity_sessions_mirroring ON activity_sessions(ended_at, started_at)
+                    WHERE \(Self.mirroringRecord);
                 """)
             return preferences
         }
@@ -305,7 +330,7 @@ final class ActivityStore: @unchecked Sendable {
 
     private func selectReviewRecords(knownCategories: Set<String>) throws -> [ActivityRecord] {
         try reviewQuery(
-            columns: "id, started_at, ended_at, app_name, bundle_identifier, NULL, domain, is_break, category_id, device_id",
+            columns: "id, started_at, \(Self.countedEnd), app_name, bundle_identifier, NULL, domain, is_break, category_id, device_id",
             knownCategories: knownCategories, read: readRecords
         ) ?? []
     }
@@ -485,7 +510,7 @@ final class ActivityStore: @unchecked Sendable {
         }
         longestVisit = longest
         try statement("""
-            SELECT id, started_at, ended_at, app_name, bundle_identifier, window_title, domain, is_break, category_id, device_id
+            SELECT id, started_at, \(Self.countedEnd), app_name, bundle_identifier, window_title, domain, is_break, category_id, device_id
             FROM activity_sessions WHERE ended_at > ?1 AND ended_at < ?3 AND started_at < ?2 ORDER BY started_at
             """, keep: true) { query in
             let end = interval.end.timeIntervalSinceReferenceDate
@@ -493,7 +518,9 @@ final class ActivityStore: @unchecked Sendable {
                   sqlite3_bind_double(query, 2, end) == SQLITE_OK,
                   sqlite3_bind_double(query, 3, end + longest + 1) == SQLITE_OK
             else { throw databaseError }
-            try readRecords(query, forEach: body)
+            try readRecords(query) { record in
+                if record.endedAt > interval.start { body(record) }
+            }
         }
     }
 
@@ -597,7 +624,7 @@ final class ActivityStore: @unchecked Sendable {
 
     func phoneActivitySummary() throws -> PhoneActivitySummary {
         try queue.sync {
-            try statement("SELECT count(*), max(ended_at) FROM activity_sessions WHERE device_id IS NOT NULL") { query in
+            try statement("SELECT count(*), max(\(Self.countedEnd)) FROM activity_sessions WHERE device_id IS NOT NULL") { query in
                 guard try step(query) == SQLITE_ROW else { return PhoneActivitySummary() }
                 return PhoneActivitySummary(visits: Int(sqlite3_column_int64(query, 0)), latest: date(query, 1))
             }
