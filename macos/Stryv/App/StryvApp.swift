@@ -43,12 +43,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Tracking starts once with the app and keeps running while the dashboard is closed.
         let tracking = TrackingModel()
         tracking.start()
-        let dashboard = DashboardWindowController(tracking: tracking)
+        let blockModel = BlockModel()
+        let dashboard = DashboardWindowController(tracking: tracking, lockInSites: { blockModel.blocklist })
         let intentNotifier = IntentNotifier(tracking: tracking)
         intentNotifier.onOpen = { [weak dashboard] in dashboard?.show(page: .today) }
         self.intentNotifier = intentNotifier
 
-        let blockModel = BlockModel()
         let overlay = BlockedOverlayController(model: blockModel)
         overlay.onBlockedPagesChange = { [weak tracking] in tracking?.updateBlockedPages($0) }
         statusItem = StatusItemController(model: blockModel, overlay: overlay, tracking: tracking, dashboard: dashboard)
@@ -87,7 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let environment = ProcessInfo.processInfo.environment
         let tracking = TrackingModel(reviewMode: true)
         tracking.start()
-        let dashboard = DashboardWindowController(tracking: tracking)
+        let dashboard = DashboardWindowController(tracking: tracking, lockInSites: { BlockModel.defaultBlocklist })
         dashboard.onClose = { NSApp.terminate(nil) }
         self.tracking = tracking
         self.dashboard = dashboard

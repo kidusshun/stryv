@@ -249,7 +249,7 @@ final class BrowserWatcher {
 
         let scan = WindowScan(window: window)
         guard let host = scan.currentHost(),
-              let domain = DomainRules.matchingDomain(for: host, in: domains)
+              let domain = DomainRules.blockedDomain(for: host, in: domains)
         else { return nil }
 
         let chromeFrame = scan.chrome.flatMap(AX.frame)

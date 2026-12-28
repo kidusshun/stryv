@@ -22,37 +22,49 @@ public enum ActivityDeviceFilter: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The sessions this filter shows. With every device, time spent on the phone while the Mac
-    /// was also recording counts once, as phone time: see `ActivityDevices.countingOverlapOnce`.
+    /// The sessions this filter shows. Mirroring is Mac time in both the combined and device views.
     public func sessions(_ sessions: [ActivitySession]) -> [ActivitySession] {
         switch self {
         case .all: ActivityDevices.countingOverlapOnce(sessions)
-        case .mac, .phone: sessions.filter { includes($0.device) }
+        case .mac: sessions.filter { includes($0.device) }
+        case .phone: ActivityDevices.excludingMirroredPhoneTime(sessions).filter { includes($0.device) }
         }
     }
 }
 
 public enum ActivityDevices {
-    /// Removes the parts of Mac sessions that overlap phone use, so screen time across devices
-    /// counts each moment once.
-    ///
-    /// The phone takes the overlap because its sessions only run while an app is on screen in
-    /// your hand. A Mac session can run on through up to five minutes without input, or while a
-    /// video plays. A Mac session split by phone use becomes pieces with their own ids. The
-    /// last piece keeps the original id, so a visit still being recorded stays recognizable.
-    /// Breaks and phone sessions are kept as they are.
+    public static let mirroringBundleID = "com.apple.ScreenContinuity"
+
+    /// Counts mirroring as Mac time. Otherwise, phone use takes priority because Mac visits
+    /// can continue while the Mac is idle or playing video.
     public static func countingOverlapOnce(_ sessions: [ActivitySession]) -> [ActivitySession] {
-        let phone = merged(sessions.filter { $0.device == .phone && !$0.isBreak && $0.endedAt > $0.startedAt })
-        guard !phone.isEmpty else { return sessions }
+        let sessions = excludingMirroredPhoneTime(sessions)
+        let phone = merged(sessions.filter { $0.device == .phone })
+        return removingOverlap(with: phone, from: .mac, in: sessions)
+    }
+
+    /// Screen Time can also record the phone app while the Mac's mirroring window is in use.
+    fileprivate static func excludingMirroredPhoneTime(_ sessions: [ActivitySession]) -> [ActivitySession] {
+        let mirroring = merged(sessions.filter {
+            $0.device == .mac && $0.bundleIdentifier.caseInsensitiveCompare(mirroringBundleID) == .orderedSame
+        })
+        return removingOverlap(with: mirroring, from: .phone, in: sessions)
+    }
+
+    /// The last piece of a split visit keeps its id so an ongoing visit stays recognizable.
+    private static func removingOverlap(
+        with intervals: [DateInterval], from device: ActivityDeviceKind, in sessions: [ActivitySession]
+    ) -> [ActivitySession] {
+        guard !intervals.isEmpty else { return sessions }
 
         var result: [ActivitySession] = []
         result.reserveCapacity(sessions.count)
         for session in sessions {
-            guard session.device == .mac, !session.isBreak, session.endedAt > session.startedAt else {
+            guard session.device == device, !session.isBreak, session.endedAt > session.startedAt else {
                 result.append(session)
                 continue
             }
-            let pieces = uncovered(session.startedAt, session.endedAt, by: phone)
+            let pieces = uncovered(session.startedAt, session.endedAt, by: intervals)
             if pieces.count == 1, pieces[0].start == session.startedAt, pieces[0].end == session.endedAt {
                 result.append(session)
                 continue
@@ -67,10 +79,11 @@ public enum ActivityDevices {
         return result
     }
 
-    /// Phone intervals sorted and joined where they touch or overlap.
+    /// Active intervals sorted and joined where they touch or overlap.
     private static func merged(_ sessions: [ActivitySession]) -> [DateInterval] {
         var intervals: [DateInterval] = []
-        for session in sessions.sorted(by: { $0.startedAt < $1.startedAt }) {
+        let active = sessions.filter { !$0.isBreak && $0.endedAt > $0.startedAt }
+        for session in active.sorted(by: { $0.startedAt < $1.startedAt }) {
             if let last = intervals.last, session.startedAt <= last.end {
                 if session.endedAt > last.end {
                     intervals[intervals.count - 1] = DateInterval(start: last.start, end: session.endedAt)

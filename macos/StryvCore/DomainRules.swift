@@ -66,6 +66,16 @@ public enum DomainRules {
             && host.utf8[start...].elementsEqual(domain.utf8)
     }
 
+    /// Work pages that stay open while the site they belong to is blocked. The block writes
+    /// only the bare domain and a few prefixes to /etc/hosts, so these still load.
+    public static let alwaysOpen = ["studio.youtube.com"]
+
+    /// The blocked domain in `domains` that covers `host`, unless `host` is always open.
+    public static func blockedDomain(for host: String, in domains: [String]) -> String? {
+        if matchingDomain(for: host, in: alwaysOpen) != nil { return nil }
+        return matchingDomain(for: host, in: domains)
+    }
+
     /// Extracts a hostname from text that is *entirely* a URL or a bare host
     /// ("youtube.com", "https://www.youtube.com/watch?v=1"). Text with spaces returns nil,
     /// so a page titled "youtube.com - Google Search" never counts as youtube.com.

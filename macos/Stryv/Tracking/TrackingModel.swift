@@ -450,22 +450,28 @@ final class TrackingModel: ObservableObject {
     }
 
     func startIntent(
-        name: String, categoryID: String, duration: TimeInterval, field: ActivityMatchField? = nil, pattern: String? = nil
+        categoryID: String, duration: TimeInterval, field: ActivityMatchField?, pattern: String?, websiteDomains: [String]
     ) async throws {
-        guard categories.contains(where: { $0.id == categoryID }) else { throw TrackingError.missingCategory }
+        guard let category = categories.first(where: { $0.id == categoryID }) else { throw TrackingError.missingCategory }
         guard duration.isFinite, (60...(24 * 60 * 60)).contains(duration) else { throw TrackingError.invalidDuration }
-        let normalized: String?
+        var matchPattern: String?
+        var matchedDomains: [String]?
         if let field {
-            guard let value = pattern.flatMap(field.normalizedPattern) else { throw TrackingError.invalidPattern(field) }
-            normalized = value
-        } else {
-            normalized = nil
+            if field.isWebsite {
+                let domains = DomainRules.normalizedList(websiteDomains)
+                guard !domains.isEmpty else { throw TrackingError.missingIntentSites }
+                matchedDomains = domains
+            } else {
+                guard let value = pattern.flatMap(field.normalizedPattern) else { throw TrackingError.invalidPattern(field) }
+                matchPattern = value
+            }
         }
         let now = Date()
         var next = preferences
         next.intent = ActivityIntent(
-            id: UUID().uuidString, name: try validatedName(name), categoryID: categoryID,
-            startedAt: now, endsAt: now.addingTimeInterval(duration), field: field, pattern: normalized
+            id: UUID().uuidString, name: category.name, categoryID: categoryID,
+            startedAt: now, endsAt: now.addingTimeInterval(duration),
+            field: field, pattern: matchPattern, websiteDomains: matchedDomains
         )
         try apply(next, at: now)
     }
@@ -646,7 +652,7 @@ final class TrackingModel: ObservableObject {
 
 private enum TrackingError: LocalizedError {
     case invalidDate, invalidColor, invalidName, duplicateCategory, missingCategory, requiredCategory
-    case invalidPattern(ActivityMatchField), missingRule, invalidDuration, unavailable
+    case invalidPattern(ActivityMatchField), missingIntentSites, missingRule, invalidDuration, unavailable
     case invalidCorrectionRange, missingVisit, stalePreview, reviewRuleUnavailable
 
     var errorDescription: String? {
@@ -659,9 +665,10 @@ private enum TrackingError: LocalizedError {
         case .missingCategory: "Choose an existing category."
         case .requiredCategory: "This category is required for tracking."
         case .invalidPattern(let field):
-            field == .domain || field == .exactDomain
+            field.isWebsite
                 ? "Enter a valid website domain, such as youtube.com."
                 : "Enter a match with 1 to 255 characters."
+        case .missingIntentSites: "Select at least one site."
         case .missingRule: "This rule no longer exists."
         case .missingVisit: "This visit can’t be changed."
         case .stalePreview: "Some visits changed. Preview the range again before applying."

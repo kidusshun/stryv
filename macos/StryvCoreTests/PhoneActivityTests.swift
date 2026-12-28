@@ -200,10 +200,13 @@ struct ActivityDevicesTests {
     private let work = ActivityCategory(id: "work", name: "Work", colorHex: "#95B99B")
     private let fun = ActivityCategory(id: "fun", name: "Fun", colorHex: "#E59893")
 
-    private func session(_ id: String, _ from: Double, _ to: Double, _ device: ActivityDeviceKind, isBreak: Bool = false) -> ActivitySession {
+    private func session(
+        _ id: String, _ from: Double, _ to: Double, _ device: ActivityDeviceKind,
+        isBreak: Bool = false, bundleID: String? = nil
+    ) -> ActivitySession {
         ActivitySession(
             id: id, startedAt: base.addingTimeInterval(from), endedAt: base.addingTimeInterval(to),
-            activity: isBreak ? .idle : ActivityIdentity(appName: id, bundleIdentifier: "b.\(id)"),
+            activity: isBreak ? .idle : ActivityIdentity(appName: id, bundleIdentifier: bundleID ?? "b.\(id)"),
             category: device == .phone ? fun : work, device: device
         )
     }
@@ -246,6 +249,24 @@ struct ActivityDevicesTests {
         #expect(ActivityDeviceFilter.phone.sessions(sessions).map(\.id) == ["ig"])
         #expect(ActivityDeviceFilter.all.sessions(sessions).map(\.id) == ["xcode#1", "xcode", "ig"])
         #expect(ActivityDeviceFilter.all.sessions([session("xcode", 0, 600, .mac)]).map(\.id) == ["xcode"])
+    }
+
+    @Test func mirroringCountsAsMacTimeAcrossDeviceFilters() {
+        let sessions = [
+            session("xcode", 0, 100, .mac),
+            session("mirroring", 100, 200, .mac, bundleID: "com.apple.ScreenContinuity"),
+            session("ig", 50, 250, .phone),
+            session("mail", 150, 200, .phone),
+        ]
+        #expect(describe(ActivityDeviceFilter.mac.sessions(sessions)) == [
+            "xcode/xcode 0-100", "mirroring/mirroring 100-200",
+        ])
+        #expect(describe(ActivityDeviceFilter.phone.sessions(sessions)) == [
+            "ig#1/ig 50-100", "ig/ig 200-250",
+        ])
+        #expect(describe(ActivityDeviceFilter.all.sessions(sessions)) == [
+            "xcode/xcode 0-50", "mirroring/mirroring 100-200", "ig#1/ig 50-100", "ig/ig 200-250",
+        ])
     }
 
     @Test func weekClippingKeepsTheDeviceAndVisit() throws {

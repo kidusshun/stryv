@@ -4,11 +4,15 @@ import SwiftUI
 
 /// The menu bar icon and its popover. Left click opens the popover; right click opens a short
 /// menu. The popover's content, and the focus music player with it, is created the first time
-/// the popover opens and then kept, so music keeps playing after the popover closes.
+/// the popover opens and then kept, so music keeps playing after the popover closes. Intent
+/// sessions start from a second popover on the same icon, without opening the dashboard.
 @MainActor
 final class StatusItemController: NSObject, NSPopoverDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
+    /// The intent session form. Made each time it opens, so it starts out blank and can reopen
+    /// while the last one is still animating closed.
+    private var intentPopover = NSPopover()
     private let model: BlockModel
     private let overlay: BlockedOverlayController
     private let tracking: TrackingModel
@@ -26,9 +30,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         self.dashboard = dashboard
         super.init()
 
-        popover.behavior = .transient
-        popover.animates = true
-        popover.delegate = self
+        configure(popover)
 
         if let button = statusItem.button {
             button.target = self
@@ -49,18 +51,22 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         #endif
     }
 
+    private func configure(_ popover: NSPopover) {
+        popover.behavior = .transient
+        popover.animates = true
+        popover.delegate = self
+    }
+
     private func makeContent(player: FocusPlayer) -> AnyView {
-        let actions = DashboardActions(
-            open: { [weak self] page in self?.openDashboard(page: page) },
-            composeIntent: { [weak self] in self?.openDashboard(page: .today, composeIntent: true) }
-        )
-        return AnyView(
-            MenuContentView()
+        AnyView(
+            MenuContentView(
+                openDashboard: { [weak self] in self?.openDashboard(page: .today) },
+                composeIntent: { [weak self] in self?.showIntentPopover() }
+            )
                 .environmentObject(model)
                 .environmentObject(player)
                 .environmentObject(overlay)
                 .environmentObject(tracking)
-                .environment(\.dashboardActions, actions)
         )
     }
 
@@ -82,32 +88,51 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         let event = NSApp.currentEvent
         if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
             showMenu()
+        } else if popover.isShown || intentPopover.isShown {
+            closePopovers()
         } else {
-            popover.isShown ? closePopover() : showPopover()
+            showPopover()
         }
     }
 
     private func showPopover() {
-        guard let button = statusItem.button else { return }
         installContentIfNeeded()
-        NSApp.activate()
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        present(popover)
         setPopoverDisplayed(true)
-        popover.contentViewController?.view.window?.makeKey()
         overlay.syncWithBlock()
         Task { await model.refresh() }
+    }
 
+    private func showIntentPopover() {
+        closePopovers()
+        let form = IntentComposerView(style: .popover, siteOptions: model.blocklist) { [weak self] in self?.closePopovers() }
+            .environmentObject(tracking)
+        let hosting = NSHostingController(rootView: form)
+        hosting.sizingOptions = [.preferredContentSize]
+        intentPopover = NSPopover()
+        configure(intentPopover)
+        intentPopover.contentViewController = hosting
+        present(intentPopover)
+    }
+
+    private func present(_ popover: NSPopover) {
+        guard let button = statusItem.button else { return }
+        NSApp.activate()
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+
+        removeCloseTriggers()
         // A menu bar app is often not the active app, so .transient alone doesn't see clicks
         // in other apps. Close on any click outside Stryv, and whenever Stryv loses focus.
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.closePopover() }
+            MainActor.assumeIsolated { self?.closePopovers() }
         }
         resignObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.popover.behavior == .transient else { return }
-                self.closePopover()
+                self.closePopovers()
             }
         }
     }
@@ -119,14 +144,16 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         player?.isDisplayed = displayed
     }
 
-    private func closePopover() {
-        if popover.isShown { popover.performClose(nil) }
+    private func closePopovers() {
+        for popover in [popover, intentPopover] where popover.isShown { popover.performClose(nil) }
         removeCloseTriggers()
     }
 
+    /// Arrives after the closing animation, when the other popover may already be open.
     func popoverDidClose(_ notification: Notification) {
-        setPopoverDisplayed(false)
-        removeCloseTriggers()
+        if !popover.isShown { setPopoverDisplayed(false) }
+        if !intentPopover.isShown { intentPopover.contentViewController = nil }
+        if !popover.isShown && !intentPopover.isShown { removeCloseTriggers() }
     }
 
     private func removeCloseTriggers() {
@@ -136,15 +163,15 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         resignObserver = nil
     }
 
-    private func openDashboard(page: DashboardPage?, composeIntent: Bool = false) {
-        closePopover()
-        dashboard.show(page: page, composeIntent: composeIntent)
+    private func openDashboard(page: DashboardPage?) {
+        closePopovers()
+        dashboard.show(page: page)
     }
 
     // MARK: - Right-click menu
 
     private func showMenu() {
-        closePopover()
+        closePopovers()
         let menu = NSMenu()
         menu.addItem(item("Open Dashboard", symbol: "calendar") { [weak self] in self?.openDashboard(page: .today) })
         if tracking.activeIntent != nil {
@@ -153,7 +180,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             })
         } else {
             menu.addItem(item("Start Intent Session…", symbol: "scope") { [weak self] in
-                self?.openDashboard(page: .today, composeIntent: true)
+                self?.showIntentPopover()
             })
         }
         menu.addItem(item("Categories and Rules…", symbol: "gearshape") { [weak self] in self?.openDashboard(page: .categories) })

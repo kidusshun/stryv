@@ -57,6 +57,35 @@ struct ActivityClassificationTests {
         #expect(category(for: video, intent: intent) == "learning")
     }
 
+    @Test func websiteIntentMatchesAnySelectedSiteAndKeepsItsMatchType() throws {
+        let reddit = ActivityIdentity(appName: "Safari", bundleIdentifier: "com.apple.Safari", domain: "reddit.com")
+        let github = ActivityIdentity(appName: "Safari", bundleIdentifier: "com.apple.Safari", domain: "github.com")
+        for field in [ActivityMatchField.domain, .exactDomain] {
+            let intent = ActivityIntent(
+                id: "intent", name: "Learning", categoryID: "learning",
+                startedAt: time, endsAt: time.addingTimeInterval(60),
+                field: field, pattern: nil, websiteDomains: ["youtube.com", "reddit.com"]
+            )
+            let saved = try JSONDecoder().decode(ActivityIntent.self, from: JSONEncoder().encode(intent))
+            #expect(saved == intent)
+            #expect(category(for: reddit, intent: saved) == "learning")
+            #expect(category(for: video, intent: saved) == (field == .domain ? "learning" : "entertainment"))
+            #expect(category(for: github, intent: saved) == "work")
+        }
+    }
+
+    @Test func savedSingleSiteIntentStillDecodesAndMatches() throws {
+        let json = """
+        {
+          "id": "intent", "name": "Research", "categoryID": "learning",
+          "startedAt": 10000, "endsAt": 10060, "field": "domain", "pattern": "youtube.com"
+        }
+        """
+        let intent = try JSONDecoder().decode(ActivityIntent.self, from: Data(json.utf8))
+        #expect(intent.websiteDomains == nil)
+        #expect(category(for: video, intent: intent) == "learning")
+    }
+
     @Test func browsingFallbackOnlyAppliesToBrowsersWithoutDomains() {
         for domain in [nil, "", " \t\n"] as [String?] {
             let browser = ActivityIdentity(appName: "Zen", bundleIdentifier: "APP.ZEN-BROWSER.ZEN", domain: domain)

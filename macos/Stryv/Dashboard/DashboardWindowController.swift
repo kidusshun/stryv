@@ -99,24 +99,22 @@ enum MemoryRelief {
 @MainActor
 final class DashboardWindowController: NSObject, NSWindowDelegate {
     private let tracking: TrackingModel
+    private let lockInSites: @MainActor () -> [String]
     private let navigation = DashboardNavigation()
     private var window: NSWindow?
     /// Called after the window closes, for example to quit a demo run.
     var onClose: (() -> Void)?
 
-    init(tracking: TrackingModel) {
+    init(tracking: TrackingModel, lockInSites: @escaping @MainActor () -> [String]) {
         self.tracking = tracking
+        self.lockInSites = lockInSites
         super.init()
     }
 
     var isOpen: Bool { window != nil }
 
-    func show(page: DashboardPage? = nil, composeIntent: Bool = false) {
+    func show(page: DashboardPage? = nil) {
         if let page { navigation.page = page }
-        if composeIntent {
-            navigation.page = .today
-            navigation.isComposingIntent = true
-        }
         let window = window ?? makeWindow()
         self.window = window
         tracking.changes.isVisible = true
@@ -133,7 +131,7 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
     }
 
     private func makeWindow() -> NSWindow {
-        let root = DashboardRootView()
+        let root = DashboardRootView(lockInSites: lockInSites)
             .environmentObject(tracking)
             .environmentObject(tracking.phone)
             .environmentObject(navigation)
@@ -455,21 +453,4 @@ final class DashboardWindowController: NSObject, NSWindowDelegate {
         return rep
     }
     #endif
-}
-
-/// Lets views outside the dashboard (the menu bar popover) open it.
-struct DashboardActions {
-    var open: (DashboardPage?) -> Void = { _ in }
-    var composeIntent: () -> Void = {}
-}
-
-private struct DashboardActionsKey: EnvironmentKey {
-    static let defaultValue = DashboardActions()
-}
-
-extension EnvironmentValues {
-    var dashboardActions: DashboardActions {
-        get { self[DashboardActionsKey.self] }
-        set { self[DashboardActionsKey.self] = newValue }
-    }
 }

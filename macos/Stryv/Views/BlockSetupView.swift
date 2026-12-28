@@ -7,7 +7,6 @@ struct BlockSetupView: View {
     @State private var siteDraft = ""
     @State private var isEditingSites = false
     @State private var isConfirming = false
-    @FocusState private var durationFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -30,19 +29,7 @@ struct BlockSetupView: View {
                 Spacer()
                 endsHint
             }
-            TextField("2m, 45m, 1h 30m", text: $model.durationText)
-                .textFieldStyle(.plain)
-                .font(TypeScale.numerals())
-                .foregroundStyle(model.durationMinutes == nil && !model.durationText.isEmpty ? Theme.ember : Color.primary)
-                .focused($durationFocused)
-                .padding(.vertical, 2)
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(durationFocused ? Theme.ember : Theme.hairline)
-                        .frame(height: durationFocused ? 2 : 1)
-                        .offset(y: 4)
-                }
-                .help("Type any length from 1 minute to 24 hours, like 2m, 45 min, 1h 30m or 1:30.")
+            DurationField(text: $model.durationText)
             FlowLayout(spacing: 2, lineSpacing: 4) {
                 ForEach(BlockModel.presetMinutes, id: \.self) { minutes in
                     PresetButton(title: Format.duration(minutes: minutes), isSelected: !model.isRestOfDay && model.durationMinutes == minutes) {

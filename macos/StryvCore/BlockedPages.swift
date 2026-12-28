@@ -15,7 +15,7 @@ public struct BlockedPages: Equatable, Sendable {
 
     public func covers(_ activity: ActivityIdentity) -> Bool {
         if let host = activity.domain.flatMap(DomainRules.normalize) {
-            return DomainRules.matchingDomain(for: host, in: domains) != nil
+            return DomainRules.blockedDomain(for: host, in: domains) != nil
         }
         // A blocked site can load as an error page without an address. The blocked screen
         // still knows which browser it is covering.

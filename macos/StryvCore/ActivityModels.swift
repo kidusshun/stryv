@@ -22,6 +22,8 @@ public enum ActivityMatchField: String, CaseIterable, Codable, Sendable {
     case appName, bundleIdentifier, domain, windowTitle
     case exactDomain, appBundleWithoutWebsite, appNameWithoutWebsite
 
+    public var isWebsite: Bool { self == .domain || self == .exactDomain }
+
     public var label: String {
         switch self {
         case .appName: "App name"
@@ -110,8 +112,13 @@ public struct ActivityIntent: Identifiable, Equatable, Codable, Sendable {
     public let endsAt: Date
     public let field: ActivityMatchField?
     public let pattern: String?
+    /// Site selections for new website-scoped sessions. Older sessions keep their single pattern.
+    public let websiteDomains: [String]?
 
-    public init(id: String, name: String, categoryID: String, startedAt: Date, endsAt: Date, field: ActivityMatchField?, pattern: String?) {
+    public init(
+        id: String, name: String, categoryID: String, startedAt: Date, endsAt: Date,
+        field: ActivityMatchField?, pattern: String?, websiteDomains: [String]? = nil
+    ) {
         self.id = id
         self.name = name
         self.categoryID = categoryID
@@ -119,10 +126,15 @@ public struct ActivityIntent: Identifiable, Equatable, Codable, Sendable {
         self.endsAt = endsAt
         self.field = field
         self.pattern = pattern
+        self.websiteDomains = websiteDomains
     }
 
     public func matches(_ activity: ActivityIdentity, at date: Date) -> Bool {
         guard date >= startedAt, date < endsAt else { return false }
+        if let websiteDomains {
+            guard let field, field.isWebsite else { return false }
+            return websiteDomains.contains { field.matches($0, activity: activity) }
+        }
         if let field, let pattern { return field.matches(pattern, activity: activity) }
         return field == nil && pattern == nil
     }
@@ -294,6 +306,7 @@ public enum ActivityDefaults {
         .init(id: "github", name: "GitHub", field: .domain, pattern: "github.com", categoryID: "work"),
         .init(id: "figma-site", name: "Figma website", field: .domain, pattern: "figma.com", categoryID: "creative"),
         .init(id: "apple-docs", name: "Apple Developer", field: .domain, pattern: "developer.apple.com", categoryID: "learning"),
+        .init(id: "youtube-studio", name: "YouTube Studio", field: .domain, pattern: "studio.youtube.com", categoryID: "work"),
         .init(id: "youtube", name: "YouTube", field: .domain, pattern: "youtube.com", categoryID: "entertainment"),
         .init(id: "instagram", name: "Instagram", field: .domain, pattern: "instagram.com", categoryID: "entertainment"),
         .init(id: "tiktok", name: "TikTok", field: .domain, pattern: "tiktok.com", categoryID: "entertainment"),
