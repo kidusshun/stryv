@@ -169,7 +169,7 @@ private struct ActivityShortcuts: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let intent = tracking.activeIntent {
-                ActiveIntentLine(intent: intent, category: tracking.categories.first { $0.id == intent.categoryID }) {
+                ActiveIntentCard(intent: intent, category: tracking.categories.first { $0.id == intent.categoryID }) {
                     Task { try? await tracking.stopIntent() }
                 }
             }
@@ -194,33 +194,77 @@ private struct ActivityShortcuts: View {
     }
 }
 
-private struct ActiveIntentLine: View {
+/// The running session, on a card in its category's color so it stands apart from the
+/// neutral controls around it.
+private struct ActiveIntentCard: View {
     let intent: ActivityIntent
     let category: ActivityCategory?
     let stop: () -> Void
 
     var body: some View {
+        let tint = category?.color ?? Theme.ember
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         TimelineView(.periodic(from: .now, by: 15)) { context in
-            let remaining = "\(Format.menuBarRemaining(intent.endsAt.timeIntervalSince(context.date))) left"
-            let categoryName = category?.name ?? "Intent session"
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(category?.color ?? Theme.ember)
-                    .frame(width: 7, height: 7)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(intent.name)
-                        .font(TypeScale.bodyStrong)
-                        .lineLimit(1)
-                    Text(categoryName == intent.name ? remaining : "\(categoryName) · \(remaining)")
-                        .font(TypeScale.meta)
-                        .foregroundStyle(.secondary)
+            let remaining = max(0, intent.endsAt.timeIntervalSince(context.date))
+            let length = max(1, intent.endsAt.timeIntervalSince(intent.startedAt))
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "scope")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Color.black.opacity(0.75))
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(tint))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(intent.name)
+                            .font(TypeScale.title)
+                            .lineLimit(1)
+                        Text(detail)
+                            .font(TypeScale.meta)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Text("\(Format.menuBarRemaining(remaining)) left")
+                        .font(TypeScale.numerals(15))
+                        .fixedSize()
+                    Button("End", action: stop)
+                        .buttonStyle(EndSessionButtonStyle())
+                        .accessibilityLabel("End intent session")
                 }
-                Spacer(minLength: 8)
-                Button("End", action: stop)
-                    .buttonStyle(TextActionStyle())
-                    .accessibilityLabel("End intent session")
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Theme.washStrong)
+                        Capsule()
+                            .fill(tint)
+                            .frame(width: max(4, geometry.size.width * min(1, max(0, 1 - remaining / length))))
+                    }
+                }
+                .frame(height: 4)
+                .accessibilityHidden(true)
             }
-            .accessibilityElement(children: .combine)
+            .padding(12)
+            .background(shape.fill(tint.opacity(0.2)))
+            .overlay(shape.strokeBorder(tint.opacity(0.6)))
+            .accessibilityElement(children: .contain)
         }
+    }
+
+    /// Sessions without their own name already show the category as their title.
+    private var detail: String {
+        let end = "until \(Format.endTime(intent.endsAt))"
+        guard let category, category.name != intent.name else { return "Intent \(end)" }
+        return "\(category.name) \(end)"
+    }
+}
+
+private struct EndSessionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(Color.primary.opacity(configuration.isPressed ? 0.2 : 0.12)))
+            .contentShape(Capsule())
     }
 }
