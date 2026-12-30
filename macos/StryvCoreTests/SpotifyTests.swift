@@ -112,3 +112,22 @@ struct SpotifySourceTests {
         #expect(SpotifyPage(html: "") == nil)
     }
 }
+
+struct SpotifySpeedTests {
+    @Test(arguments: [
+        ("Speed 1×", 1), ("Speed 1.2×", 1.2), ("Velocidade 1,5 ×", 1.5), ("Abiadura: 3.5×", 3.5), ("2 倍速度", 2),
+    ])
+    func readsSpotifysLabels(label: String, speed: Double) {
+        #expect(SpotifySpeed.parse(label: label) == speed)
+    }
+
+    @Test(arguments: ["", "Change speed", "Speed", "Speed 12×", "Speed 9×", "Play 1.2× remix", "1920×1080"])
+    func ignoresOtherLabels(label: String) {
+        #expect(SpotifySpeed.parse(label: label) == nil)
+    }
+
+    @Test func labelsMatchSpotifys() {
+        #expect(SpotifySpeed.choices.map(SpotifySpeed.label).prefix(4) == ["0.5×", "0.8×", "1×", "1.1×"])
+        for speed in SpotifySpeed.choices { #expect(SpotifySpeed.parse(label: SpotifySpeed.label(speed)) == speed) }
+    }
+}

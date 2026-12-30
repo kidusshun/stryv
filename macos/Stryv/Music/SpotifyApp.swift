@@ -82,7 +82,7 @@ final class SpotifyApp {
             configuration.activates = false
             configuration.hides = true
             // Without this, Spotify brings its window to the front once it has started.
-            configuration.arguments = ["--minimized"]
+            configuration.arguments = ["--minimized"] + SpotifySpeedControl.launchArguments
             configuration.addsToRecentItems = false
             do {
                 _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
@@ -98,6 +98,30 @@ final class SpotifyApp {
         for _ in 0..<30 {
             if (try? await nowPlaying()) != nil { return }
             try await Task.sleep(for: .milliseconds(500))
+        }
+        throw Failure.notResponding
+    }
+
+    /// Makes Spotify open its window, which it doesn't have after starting in the background.
+    /// Spotify also comes to the front.
+    func openWindow() async throws {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.bundleID) else { throw Failure.notInstalled }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        do {
+            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        } catch {
+            throw Failure.notResponding
+        }
+    }
+
+    func quit() async throws {
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID)
+        for app in apps { app.terminate() }
+        for _ in 0..<40 {
+            if apps.allSatisfy(\.isTerminated) { return }
+            try await Task.sleep(for: .milliseconds(250))
         }
         throw Failure.notResponding
     }

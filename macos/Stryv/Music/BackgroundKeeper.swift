@@ -1,25 +1,23 @@
 import AppKit
 
-/// Keeps another app in the background while Stryv makes it do something. Spotify shows its
-/// window, usually in front, each time it's told what to play. This puts it back where it was,
-/// and the app you're using back in front.
+/// Keeps another app in the background while Stryv makes it do something. Spotify comes to the
+/// front each time it's told what to play, sometimes twice, and there's no way to ask it not to.
+/// This hides it the moment it does, and puts the app you're using back in front.
 @MainActor
 final class BackgroundKeeper {
     private let bundleID: String
-    /// Whether the app had no window on screen, so it should be hidden again.
-    private let hides: Bool
     private var front: NSRunningApplication?
     private var observers: [NSObjectProtocol] = []
-    /// Each kind of event is undone once. After that, it's you opening the app.
-    private var handled = Set<Notification.Name>()
+    private var firstHidden: Date?
     private var settlesAt = Date.distantPast
+    /// You opened the app yourself meanwhile, so it stays.
+    private var isReleased = false
 
     /// Nil when the app is already in front, where it can stay.
     init?(bundleID: String) {
         front = NSWorkspace.shared.frontmostApplication
         guard front?.bundleIdentifier != bundleID else { return nil }
         self.bundleID = bundleID
-        hides = !Self.hasWindowOnScreen(bundleID: bundleID)
         for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didUnhideApplicationNotification] {
             observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
                 guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
@@ -38,13 +36,19 @@ final class BackgroundKeeper {
             if name == NSWorkspace.didActivateApplicationNotification, Date() > settlesAt { front = app }
             return
         }
-        guard hides || name == NSWorkspace.didActivateApplicationNotification, handled.insert(name).inserted else { return }
+        guard !isReleased else { return }
+        if let firstHidden, Self.wasJustClicked(since: firstHidden) {
+            isReleased = true
+            return
+        }
+        if firstHidden == nil { firstHidden = Date() }
         settlesAt = Date().addingTimeInterval(0.6)
-        // The app can show itself twice in a row, and hiding it passes the focus on a moment
-        // later, not always to the right app. So this checks again.
-        for delay in [0, 0.15, 0.4] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [front, hides] in
-                if hides, !app.isHidden { app.hide() }
+        // Hiding passes the focus on a moment later, not always to the right app, and can come
+        // just before the window appears. So this checks again.
+        for delay in [0, 0.03, 0.08, 0.15, 0.4] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, front] in
+                guard self?.isReleased != true else { return }
+                if !app.isHidden { app.hide() }
                 if front == .current {
                     if !NSApp.isActive { NSApp.activate(ignoringOtherApps: true) }
                 } else if app.isActive {
@@ -54,14 +58,10 @@ final class BackgroundKeeper {
         }
     }
 
-    private static func hasWindowOnScreen(bundleID: String) -> Bool {
-        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
-              // The window list can still include a hidden app's windows.
-              !app.isHidden,
-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]
-        else { return false }
-        return windows.contains {
-            ($0[kCGWindowOwnerPID as String] as? pid_t) == app.processIdentifier && ($0[kCGWindowLayer as String] as? Int) == 0
-        }
+    /// A click just before the app came forward, such as on its Dock icon, means it was you. The
+    /// click that started the music came before `date`.
+    private static func wasJustClicked(since date: Date) -> Bool {
+        let elapsed = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown)
+        return elapsed < 0.6 && Date().addingTimeInterval(-elapsed) > date
     }
 }

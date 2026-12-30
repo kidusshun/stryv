@@ -41,6 +41,9 @@ menu bar, shows reports in a separate dashboard, blocks websites and plays focus
   signed in there. macOS asks once whether Stryv may control Spotify. Names and lengths for the
   first 100 tracks come from Spotify's public embed page; longer and private playlists still
   play. A single song repeats until you choose something else. Video mode is for YouTube only.
+  Podcasts can play at 0.5× to 3.5×; Spotify doesn't offer that for music. Stryv presses the
+  speed button in Spotify's own window with Accessibility, which only works when Stryv opened
+  Spotify. If you opened it yourself, the speed menu offers to restart it.
 - **Quotes on the blocked screen.** A shuffled deck (`QuoteDeck.focus` in `StryvCore`) deals a
   new quote each time the screen appears, then rotates every 20 seconds. Every quote shows
   once before any repeats.
