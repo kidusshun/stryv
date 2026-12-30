@@ -26,7 +26,7 @@ struct BlockedPageMatch: Equatable {
 /// - re-checks when macOS reports a change: another app comes to the front, or the
 ///   browser's focused window, title, position or size changes;
 /// - reads the page URL, the address bar and the window title, and matches them against the
-///   blocked domains.
+///   blocked domains. Ardia is asked for its page instead (see `ArdiaBrowser`).
 @MainActor
 final class BrowserWatcher {
     nonisolated static let browserBundleIdentifiers = ActivityBrowser.bundleIdentifiers
@@ -56,6 +56,9 @@ final class BrowserWatcher {
     private var observedWindow: AXUIElement?
     private var pendingCheck: DispatchWorkItem?
     private var compactSidebar: AXUIElement?
+    /// The website last read from Ardia, and the window it was in.
+    private var ardiaPage: (window: AXUIElement, host: String?)?
+    private var ardiaLookup: Task<Void, Never>?
 
     func start(domains: [String]) {
         self.domains = domains
@@ -203,6 +206,9 @@ final class BrowserWatcher {
         observedApp = nil
         observedWindow = nil
         compactSidebar = nil
+        ardiaLookup?.cancel()
+        ardiaLookup = nil
+        ardiaPage = nil
     }
 
     private func axNotification(_ name: String) {
@@ -227,6 +233,34 @@ final class BrowserWatcher {
         guard isRunning else { return }
         compactSidebar = nil
         onChange?(currentMatch())
+        lookUpArdiaPage()
+    }
+
+    /// Ardia's page is read with Apple events, so the match follows once it has answered.
+    private func lookUpArdiaPage() {
+        ardiaLookup?.cancel()
+        ardiaLookup = nil
+        guard let observedPid, let observedApp,
+              ArdiaBrowser.isArdia(NSRunningApplication(processIdentifier: observedPid)?.bundleIdentifier) else { return }
+        ardiaLookup = Task { [weak self] in
+            // The title and the page change separately, so give them time to agree.
+            for attempt in 0..<4 {
+                if attempt > 0 {
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                }
+                let front = await ArdiaBrowser.frontWindow(readsIncognito: true)
+                guard !Task.isCancelled, let self else { return }
+                guard let window = AX.element(observedApp, kAXFocusedWindowAttribute) ?? self.observedWindow else { continue }
+                let title = AX.string(window, kAXTitleAttribute)
+                guard let front, front.matches(title: title) else { continue }
+                self.ardiaPage = (window, front.host(title: title))
+                self.onChange?(self.currentMatch())
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.ardiaPage = nil
+            self.onChange?(self.currentMatch())
+        }
     }
 
     /// Read just the sidebar when deciding if its cover can return after the pointer leaves.
@@ -248,7 +282,10 @@ final class BrowserWatcher {
         else { return nil }
 
         let scan = WindowScan(window: window)
-        guard let host = scan.currentHost(),
+        let pageHost = ArdiaBrowser.isArdia(bundleID)
+            ? ardiaPage.flatMap { $0.window == window ? $0.host : nil }
+            : scan.currentHost()
+        guard let host = pageHost,
               let domain = DomainRules.blockedDomain(for: host, in: domains)
         else { return nil }
 

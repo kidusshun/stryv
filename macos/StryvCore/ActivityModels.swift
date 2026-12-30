@@ -153,6 +153,7 @@ public enum ActivityBrowser {
         "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
         "app.zen-browser.zen",
         "com.kagi.kagimacOS",
+        ArdiaWindow.bundleIdentifier,
     ]
 
     private static let normalizedBundleIdentifiers = Set(bundleIdentifiers.map { $0.lowercased() })

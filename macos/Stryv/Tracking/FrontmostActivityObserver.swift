@@ -19,6 +19,7 @@ final class FrontmostActivityObserver {
     private var observesAddress = false
     private var pendingCapture: Task<Void, Never>?
     private var browserRefresh: Task<Void, Never>?
+    private var ardiaCapture: Task<Void, Never>?
     private var activation: NSObjectProtocol?
 
     func start() {
@@ -77,6 +78,8 @@ final class FrontmostActivityObserver {
         pendingCapture = nil
         browserRefresh?.cancel()
         browserRefresh = nil
+        ardiaCapture?.cancel()
+        ardiaCapture = nil
         if let observer {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
         }
@@ -124,6 +127,8 @@ final class FrontmostActivityObserver {
         pendingCapture = nil
         browserRefresh?.cancel()
         browserRefresh = nil
+        ardiaCapture?.cancel()
+        ardiaCapture = nil
         guard let app, let appElement else { return }
         let currentWindow = AX.element(appElement, kAXFocusedWindowAttribute)
         if window != currentWindow {
@@ -137,6 +142,10 @@ final class FrontmostActivityObserver {
             }
         }
         let bundleID = app.bundleIdentifier ?? ""
+        if ArdiaBrowser.isArdia(bundleID) {
+            captureArdia(app, window: currentWindow, at: observedAt, retry: retry)
+            return
+        }
         // Desktop apps such as T3 Code can register HTTP(S) links for an embedded viewer.
         let isBrowser = ActivityBrowser.isBrowser(bundleIdentifier: bundleID)
         if isBrowser {
@@ -174,6 +183,41 @@ final class FrontmostActivityObserver {
         // With a hidden address bar, a navigation can change the domain without changing the title.
         if isBrowser, !observesAddress || host == nil {
             refreshBrowser(after: .seconds(2))
+        }
+    }
+
+    /// Ardia answers a moment later, so the visit is recorded from `observedAt` once it has.
+    private func captureArdia(_ app: NSRunningApplication, window: AXUIElement?, at observedAt: Date, retry: Bool) {
+        ardiaCapture = Task { [weak self] in
+            let front = await ArdiaBrowser.frontWindow(readsIncognito: false)
+            guard !Task.isCancelled, let self, let appElement = self.appElement else { return }
+            self.ardiaCapture = nil
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+                  AX.element(appElement, kAXFocusedWindowAttribute) == window else {
+                self.publish(nil, at: observedAt, excludingBrowser: true)
+                self.scheduleCapture()
+                return
+            }
+            let title = window.flatMap { AX.string($0, kAXTitleAttribute) }
+            guard let front, front.isRegular(title: title) else {
+                self.publish(nil, at: observedAt, excludingBrowser: true)
+                self.refreshBrowser(after: retry ? .milliseconds(250) : .seconds(2))
+                return
+            }
+            // The title and the page change separately, so let them settle before recording.
+            if retry, !front.matches(title: title) {
+                self.refreshBrowser(after: .milliseconds(250))
+                return
+            }
+            let identity = ActivityIdentity(
+                appName: app.localizedName ?? "Ardia",
+                bundleIdentifier: ArdiaWindow.bundleIdentifier,
+                windowTitle: title.flatMap { $0.isEmpty ? nil : String($0.prefix(512)) },
+                domain: front.host(title: title)
+            )
+            self.publish(identity, at: self.isBrowserExcluded ? Date() : observedAt)
+            // Nothing announces a navigation that keeps the title.
+            self.refreshBrowser(after: .seconds(2))
         }
     }
 

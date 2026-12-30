@@ -64,6 +64,11 @@ browser accessibility cues before collecting a visit. Zen and Firefox expose the
 even with the toolbar hidden. If Stryv cannot identify a window as regular browsing, it skips the
 visit. Tracking resumes with regular activity.
 
+Ardia draws its own interface, so Stryv asks it for the front window's page and incognito state
+with Apple events instead. macOS asks once whether Stryv may control Ardia. Without that, Ardia
+isn't tracked and the blocked screen doesn't cover it. You can change the answer under System
+Settings → Privacy & Security → Automation.
+
 ### iPhone Screen Time
 
 There's no iPhone app, and no paid developer account is needed. With **Share Across Devices**

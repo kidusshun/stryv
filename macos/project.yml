@@ -62,11 +62,11 @@ targets:
         LSUIElement: true
         LSApplicationCategoryType: public.app-category.productivity
         NSHumanReadableCopyright: ""
-        NSAppleEventsUsageDescription: Stryv plays your focus music in the Spotify app and controls it from the menu bar.
+        NSAppleEventsUsageDescription: Stryv plays your focus music in Spotify, and reads the current website and incognito state in Ardia.
     entitlements:
       path: Stryv/Stryv.entitlements
       properties:
-        # Lets the hardened app send Apple events, which is how it controls Spotify.
+        # Lets the hardened app send Apple events, which is how it controls Spotify and reads Ardia.
         com.apple.security.automation.apple-events: true
     settings:
       base:
