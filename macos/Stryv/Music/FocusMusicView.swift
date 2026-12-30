@@ -84,7 +84,7 @@ struct FocusMusicView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(isExpanded ? "Fewer controls" : player.playsInSpotify ? "Volume and seeking" : "Volume, seeking and video")
+                .help(isExpanded ? "Fewer controls" : player.canChangeSpeed ? "Volume, seeking and speed" : player.playsInSpotify ? "Volume and seeking" : "Volume, seeking and video")
             }
             if !isExpanded {
                 ThinProgress(fraction: player.duration > 0 ? player.position / player.duration : 0)
@@ -138,6 +138,9 @@ struct FocusMusicView: View {
                 VolumeSlider(volume: $player.volume)
                     .frame(minWidth: 150, maxWidth: .infinity)
                     .help("Volume \(Int(player.volume))%")
+                if player.canChangeSpeed {
+                    speedMenu
+                }
                 if !player.playsInSpotify {
                     Picker("Mode", selection: $player.showsVideo) {
                         Image(systemName: "waveform").help("Audio only").tag(false)
@@ -149,6 +152,44 @@ struct FocusMusicView: View {
                 }
             }
         }
+    }
+
+    private var speedMenu: some View {
+        Menu {
+            switch player.speedProblem {
+            case .needsAccessibility:
+                Text("Stryv needs Accessibility access to change the speed")
+                Button("Open System Settings…") { AX.requestTrust() }
+            case .needsRestart:
+                Text("Spotify was opened without speed control")
+                Button("Restart Spotify") { player.restartSpotifyForSpeed() }
+            case .unavailable, nil:
+                if player.speedProblem == .unavailable { Text("Spotify didn’t offer a speed. Try again:") }
+                ForEach(speedChoices, id: \.self) { speed in
+                    Button { player.setSpeed(speed) } label: {
+                        if speed == player.speed {
+                            Label(SpotifySpeed.label(speed), systemImage: "checkmark")
+                        } else {
+                            Text(SpotifySpeed.label(speed))
+                        }
+                    }
+                }
+            }
+        } label: {
+            Text(player.speed.map(SpotifySpeed.label) ?? "Speed")
+                .font(TypeScale.meta.weight(.semibold).monospacedDigit())
+                .foregroundStyle(player.speed.map { $0 != 1 } == true ? Theme.ember : Color.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Playback speed")
+        .accessibilityLabel("Playback speed")
+    }
+
+    /// With the current one, which Spotify can have set to one that isn't listed.
+    private var speedChoices: [Double] {
+        Set(SpotifySpeed.choices + [player.speed].compactMap { $0 }).sorted()
     }
 
     private var isSingle: Bool {

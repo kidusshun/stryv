@@ -41,6 +41,9 @@ menu bar, shows reports in a separate dashboard, blocks websites and plays focus
   signed in there. macOS asks once whether Stryv may control Spotify. Names and lengths for the
   first 100 tracks come from Spotify's public embed page; longer and private playlists still
   play. A single song repeats until you choose something else. Video mode is for YouTube only.
+  Podcasts can play at 0.5× to 3.5×; Spotify doesn't offer that for music. Stryv presses the
+  speed button in Spotify's own window with Accessibility, which only works when Stryv opened
+  Spotify. If you opened it yourself, the speed menu offers to restart it.
 - **Quotes on the blocked screen.** A shuffled deck (`QuoteDeck.focus` in `StryvCore`) deals a
   new quote each time the screen appears, then rotates every 20 seconds. Every quote shows
   once before any repeats.
@@ -63,6 +66,11 @@ For browsers Stryv recognizes, private windows leave a gap in activity history. 
 browser accessibility cues before collecting a visit. Zen and Firefox expose the history command
 even with the toolbar hidden. If Stryv cannot identify a window as regular browsing, it skips the
 visit. Tracking resumes with regular activity.
+
+Ardia draws its own interface, so Stryv asks it for the front window's page and incognito state
+with Apple events instead. macOS asks once whether Stryv may control Ardia. Without that, Ardia
+isn't tracked and the blocked screen doesn't cover it. You can change the answer under System
+Settings → Privacy & Security → Automation.
 
 ### iPhone Screen Time
 

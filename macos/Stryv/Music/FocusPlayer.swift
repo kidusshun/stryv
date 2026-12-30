@@ -65,6 +65,15 @@ final class FocusPlayer: NSObject, ObservableObject {
         }
     }
 
+    /// Why the speed of a podcast can't be changed now.
+    enum SpeedProblem {
+        case needsAccessibility, needsRestart, unavailable
+    }
+
+    /// Of a podcast in Spotify. Nil until it's known.
+    @Published private(set) var speed: Double?
+    @Published private(set) var speedProblem: SpeedProblem?
+
     private let webView: WKWebView
     private let hostWindow: NSWindow
     private let hostContainer = NSView(frame: NSRect(x: 0, y: 0, width: 480, height: 270))
@@ -78,6 +87,10 @@ final class FocusPlayer: NSObject, ObservableObject {
     private var mediaKeyMonitors: [Any] = []
 
     private let spotify = SpotifyApp()
+    private let speedControl = SpotifySpeedControl()
+    /// Chosen but not set yet: Spotify has to have the podcast loaded first.
+    private var wantedSpeed: Double?
+    private var speedTask: Task<Void, Never>?
     @Published private var spotifyArtworkURL: URL?
     /// Whether Spotify has the selected source loaded, so play resumes it instead of starting it.
     private var isLoadedInSpotify = false
@@ -250,6 +263,100 @@ final class FocusPlayer: NSObject, ObservableObject {
         } else {
             run("p.seekTo(\(seconds), true)")
         }
+    }
+
+    // MARK: - Speed
+
+    /// Spotify changes the speed of podcasts only, not of music.
+    var canChangeSpeed: Bool {
+        guard let source = selectedSource, source.isSpotify else { return false }
+        return source.kind == .spotifyShow || source.kind == .spotifyEpisode || isEpisode
+    }
+
+    private var isEpisode: Bool { trackID?.hasPrefix("spotify:episode:") == true }
+
+    func setSpeed(_ speed: Double) {
+        wantedSpeed = speed
+        self.speed = speed
+        updateSpeed()
+    }
+
+    /// Spotify only lets Stryv reach its speed button when Stryv opened it.
+    func restartSpotifyForSpeed() {
+        guard playsInSpotify, !isStartingSpotify else { return }
+        let generation = loadGeneration
+        let track = trackID
+        isStartingSpotify = true
+        state = .loading
+        speedProblem = nil
+        Task {
+            do {
+                try await spotify.quit()
+                guard generation == loadGeneration else { return }
+                isStartingSpotify = false
+                isLoadedInSpotify = false
+                startSpotify(track: track == selectedID ? nil : track)
+            } catch {
+                guard generation == loadGeneration else { return }
+                isStartingSpotify = false
+                showSpotifyFailure(error)
+            }
+        }
+    }
+
+    /// Sets the chosen speed, or reads the current one.
+    private func updateSpeed() {
+        guard isLoadedInSpotify, isEpisode, !isStartingSpotify else { return }
+        speedTask?.cancel()
+        let generation = loadGeneration
+        speedTask = Task {
+            // Spotify's window can take a moment to show the podcast's controls.
+            for attempt in 0..<6 {
+                guard !Task.isCancelled, generation == loadGeneration else { return }
+                // Changing the speed shows Spotify off screen for a moment, which the keeper would undo.
+                while wantedSpeed != nil, spotifyKeeper != nil, !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+                let wanted = wantedSpeed
+                do {
+                    let shown = if let wanted { try await speedControl.set(wanted) } else { try await speedControl.speed() }
+                    guard !Task.isCancelled, generation == loadGeneration else { return }
+                    wantedSpeed = nil
+                    speedProblem = nil
+                    if speed != shown || wanted != nil {
+                        speed = shown
+                        // The position moves on at another pace from here.
+                        syncWithSpotify()
+                    }
+                    return
+                } catch SpotifySpeedControl.Failure.notAllowed {
+                    return failSpeed(.needsAccessibility, generation: generation)
+                } catch SpotifySpeedControl.Failure.noWindow {
+                    // Reading isn't worth opening the window for.
+                    guard wanted != nil else { return }
+                    if attempt == 0 {
+                        keepSpotifyInBackground()
+                        try? await spotify.openWindow()
+                        stopKeepingSpotifyInBackground(generation: generation)
+                    }
+                } catch {
+                    if attempt == 5 {
+                        let needsRestart = if case SpotifySpeedControl.Failure.needsRestart = error { true } else { false }
+                        return failSpeed(needsRestart ? .needsRestart : .unavailable, generation: generation)
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(700))
+            }
+            failSpeed(.unavailable, generation: generation)
+        }
+    }
+
+    private func failSpeed(_ problem: SpeedProblem, generation: Int) {
+        guard !Task.isCancelled, generation == loadGeneration else { return }
+        speedProblem = problem
+        // A restart is about to make the choice possible.
+        if problem != .needsRestart { wantedSpeed = nil }
+        speed = nil
     }
 
     // MARK: - Sources
@@ -436,6 +543,10 @@ final class FocusPlayer: NSObject, ObservableObject {
         spotifyArtworkURL = nil
         isLoadedInSpotify = false
         isStartingSpotify = false
+        speedTask?.cancel()
+        speed = nil
+        speedProblem = nil
+        wantedSpeed = nil
         updatePositionTicker()
         loadGeneration += 1
         retryCount = 0
@@ -517,7 +628,11 @@ final class FocusPlayer: NSObject, ObservableObject {
             applyProgressReporting()
             updatePositionTicker()
             // Catches up with whatever was done in Spotify itself.
-            if isDisplayed { syncWithSpotify() }
+            if isDisplayed {
+                syncWithSpotify()
+                // It can have been changed in Spotify, or access given.
+                if wantedSpeed == nil || speedProblem != nil { updateSpeed() }
+            }
         }
     }
 
@@ -758,6 +873,7 @@ final class FocusPlayer: NSObject, ObservableObject {
             sources[index].name = show
         }
         if trackID != previousTrackID || spotifyArtworkURL == nil { refreshSpotifyArtwork() }
+        if isEpisode, trackID != previousTrackID || speed == nil || wantedSpeed != nil, speedProblem == nil { updateSpeed() }
     }
 
     /// Spotify can play another release of a listed song, with its own ID, where the listed one
@@ -844,7 +960,8 @@ final class FocusPlayer: NSObject, ObservableObject {
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.position = min(self.duration, start.position + Date().timeIntervalSince(start.date))
+                let rate = self.isEpisode ? self.speed ?? 1 : 1
+                self.position = min(self.duration, start.position + Date().timeIntervalSince(start.date) * rate)
                 // Spotify doesn't announce a repeating song starting over.
                 if self.position >= self.duration { self.syncWithSpotify() }
             }

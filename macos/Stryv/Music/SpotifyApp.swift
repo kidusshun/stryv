@@ -5,11 +5,7 @@ import AppKit
 /// whether Stryv may control Spotify.
 @MainActor
 final class SpotifyApp {
-    enum Failure: Error, Equatable {
-        case notInstalled
-        case notAllowed
-        case notResponding
-    }
+    typealias Failure = AppleEventTarget.Failure
 
     enum PlayState: Sendable {
         case stopped, playing, paused
@@ -42,6 +38,7 @@ final class SpotifyApp {
     var onChange: ((NowPlaying) -> Void)?
 
     nonisolated static let bundleID = "com.spotify.client"
+    private nonisolated static let target = AppleEventTarget(bundleID: bundleID)
     /// Apple events wait for Spotify's answer, so they're sent off the main thread, in order.
     private let queue = DispatchQueue(label: "com.stryv.mac.spotify", qos: .userInitiated)
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
@@ -85,7 +82,7 @@ final class SpotifyApp {
             configuration.activates = false
             configuration.hides = true
             // Without this, Spotify brings its window to the front once it has started.
-            configuration.arguments = ["--minimized"]
+            configuration.arguments = ["--minimized"] + SpotifySpeedControl.launchArguments
             configuration.addsToRecentItems = false
             do {
                 _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
@@ -96,7 +93,7 @@ final class SpotifyApp {
         }
         // Waits for the answer when macOS asks. Sending an event right away would time out
         // behind the question instead.
-        try await perform { try Self.checkPermission(asking: true) }
+        try await perform { try Self.target.checkPermission(asking: true) }
         guard launched else { return }
         for _ in 0..<30 {
             if (try? await nowPlaying()) != nil { return }
@@ -105,10 +102,34 @@ final class SpotifyApp {
         throw Failure.notResponding
     }
 
+    /// Makes Spotify open its window, which it doesn't have after starting in the background.
+    /// Spotify also comes to the front.
+    func openWindow() async throws {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.bundleID) else { throw Failure.notInstalled }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = false
+        configuration.addsToRecentItems = false
+        do {
+            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        } catch {
+            throw Failure.notResponding
+        }
+    }
+
+    func quit() async throws {
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID)
+        for app in apps { app.terminate() }
+        for _ in 0..<40 {
+            if apps.allSatisfy(\.isTerminated) { return }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        throw Failure.notResponding
+    }
+
     /// Whether Stryv can talk to Spotify now, without opening it or asking the user.
     func isReachable() async -> Bool {
         guard isRunning else { return false }
-        return (try? await perform { try Self.checkPermission(asking: false) }) != nil
+        return (try? await perform { try Self.target.checkPermission(asking: false) }) != nil
     }
 
     func send(_ command: Command) async throws {
@@ -158,16 +179,6 @@ final class SpotifyApp {
 
     // MARK: - Apple events
 
-    private nonisolated static func checkPermission(asking: Bool) throws {
-        let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
-        guard let address = target.aeDesc else { throw Failure.notResponding }
-        switch AEDeterminePermissionToAutomateTarget(address, typeWildCard, typeWildCard, asking) {
-        case noErr: return
-        case OSStatus(errAEEventNotPermitted), OSStatus(errAEEventWouldRequireUserConsent): throw Failure.notAllowed
-        default: throw Failure.notResponding
-        }
-    }
-
     /// The codes come from Spotify's scripting dictionary (`sdef /Applications/Spotify.app`).
     private nonisolated static func execute(_ command: Command) throws {
         switch command {
@@ -188,50 +199,21 @@ final class SpotifyApp {
     }
 
     private nonisolated static func get(_ property: String, ofTrack: Bool = false) throws -> NSAppleEventDescriptor {
-        let container = ofTrack ? specifier("pTrk", in: .null()) : .null()
-        let reply = try send("core", "getd", [keyDirectObject: specifier(property, in: container)])
-        guard let value = reply.paramDescriptor(forKeyword: keyDirectObject) else { throw Failure.notResponding }
-        return value
+        let container = ofTrack ? AppleEventTarget.property("pTrk", of: .null()) : .null()
+        return try target.get(property, of: container)
     }
 
     private nonisolated static func set(_ property: String, _ value: NSAppleEventDescriptor) throws {
-        try send("core", "setd", [keyDirectObject: specifier(property, in: .null()), code("data"): value])
+        try target.send("core", "setd", [keyDirectObject: AppleEventTarget.property(property, of: .null()), code("data"): value])
     }
 
-    /// "The property … of …", as an Apple event object.
-    private nonisolated static func specifier(_ property: String, in container: NSAppleEventDescriptor) -> NSAppleEventDescriptor {
-        let record = NSAppleEventDescriptor.record()
-        record.setDescriptor(NSAppleEventDescriptor(typeCode: code("prop")), forKeyword: code("want"))
-        record.setDescriptor(NSAppleEventDescriptor(enumCode: code("prop")), forKeyword: code("form"))
-        record.setDescriptor(NSAppleEventDescriptor(typeCode: code(property)), forKeyword: code("seld"))
-        record.setDescriptor(container, forKeyword: code("from"))
-        return record.coerce(toDescriptorType: code("obj ")) ?? record
-    }
-
-    @discardableResult
     private nonisolated static func send(
         _ eventClass: String, _ eventID: String, _ parameters: [AEKeyword: NSAppleEventDescriptor] = [:]
-    ) throws -> NSAppleEventDescriptor {
-        // An event to an app that isn't running would launch it, in front.
-        guard !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty else { throw Failure.notResponding }
-        let event = NSAppleEventDescriptor(
-            eventClass: code(eventClass),
-            eventID: code(eventID),
-            targetDescriptor: NSAppleEventDescriptor(bundleIdentifier: bundleID),
-            returnID: AEReturnID(kAutoGenerateReturnID),
-            transactionID: AETransactionID(kAnyTransactionID)
-        )
-        for (key, value) in parameters { event.setParam(value, forKeyword: key) }
-        do {
-            return try event.sendEvent(options: [.waitForReply, .neverInteract], timeout: 5)
-        } catch {
-            throw (error as NSError).code == errAEEventNotPermitted ? Failure.notAllowed : Failure.notResponding
-        }
+    ) throws {
+        try target.send(eventClass, eventID, parameters)
     }
 
-    private nonisolated static func code(_ text: String) -> FourCharCode {
-        text.utf8.reduce(0) { $0 << 8 + FourCharCode($1) }
-    }
+    private nonisolated static func code(_ text: String) -> FourCharCode { AppleEventTarget.code(text) }
 
     private nonisolated static func nowPlaying(from info: [AnyHashable: Any]) -> NowPlaying {
         let state: PlayState = switch info["Player State"] as? String {
